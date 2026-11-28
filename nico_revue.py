@@ -93,6 +93,12 @@ def ligne_archivee(path):
                        texte, re.S)
     ligne = html.unescape((nico.group(1) or nico.group(2)).strip()) if nico else None
     consigne = html.unescape(re.sub(r'<[^>]+>', '', action.group(1))).strip() if action else None
+    carnet_tri = re.search(r'<pre id="nico-tri">(.*?)</pre>', texte, re.S)
+    carnet_action = re.search(r'<strong id="nico-action"[^>]*>(.*?)</strong>', texte, re.S)
+    if carnet_tri:
+        ligne = html.unescape(carnet_tri.group(1)).strip()
+    if carnet_action:
+        consigne = html.unescape(carnet_action.group(1)).strip()
     return ligne, consigne
 
 
@@ -634,7 +640,7 @@ def analyser_ligne(nico, entree, date, racine, pf, proximite, precedents, donnee
     return ligne, (candidat, calc) if exportable else None
 
 
-def analyser_lot(nico, lot, racine, pf, sortie, donnees=None, prix_importes=None, journal=None):
+def analyser_lot(nico, lot, racine, pf, sortie, donnees=None, prix_importes=None, journal=None, journal_previsions=None):
     date = jour(lot.get('date'), 'date')
     proximite = lot.get('proximite_pct', 5)
     if not nombre(proximite) or not 0 <= proximite <= 100:
@@ -664,7 +670,7 @@ def analyser_lot(nico, lot, racine, pf, sortie, donnees=None, prix_importes=None
                 (sortie / dossier_sortie).mkdir(exist_ok=True)
                 html_path = dossier_sortie / f'{i:03d}_{nom}.html'
                 json_path = html_path.with_suffix('.json')
-                rendu = nico.rendu(d, r)
+                rendu = nico.page_dossier(d, r, 'conviction', journal_previsions or sortie / 'NICO_Previsions.sqlite3')
                 ecrire_atomique(sortie / json_path, encoder(nico, d['_source']))
                 ecrire_atomique(sortie / html_path, rendu)
                 ligne.update(dossier_html=html_path.as_posix(), dossier_json=json_path.as_posix())
@@ -885,6 +891,7 @@ def main_revue(nico, arguments):
     parser.add_argument('--donnees', type=Path, help='cours et publications fournis par instrument')
     parser.add_argument('--prix-perso', type=Path, action='append', help='fichier JSON exporté depuis les réglettes')
     parser.add_argument('--journal', type=Path, help='dossier local des revues historisées')
+    parser.add_argument('--journal-previsions', type=Path, help='journal BPA partagé des dossiers actualisés')
     args = parser.parse_args(arguments)
     try:
         lot = objet(lire_json(args.lot), 'lot')
@@ -895,7 +902,7 @@ def main_revue(nico, arguments):
         donnees = donnees_par_instrument(args.donnees)
         prix = index_prix_personnels(args.prix_perso, jour(lot.get('date'), 'date'))
         bilan = analyser_lot(nico, lot, args.lot.resolve().parent, str(args.pf.resolve()) if args.pf else None,
-                            sortie, donnees, prix, args.journal)
+                            sortie, donnees, prix, args.journal, args.journal_previsions)
         base = sortie / ('Revue_NICO_' + bilan['date'])
         ecrire_atomique(base.with_suffix('.json'), encoder(nico, bilan))
         ecrire_atomique(base.with_suffix('.html'), rendu_html(nico, bilan))

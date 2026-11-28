@@ -10,9 +10,10 @@ Fait tout ce qui est mecanique, pour que le modele n'ecrive que des faits et des
      regime alternatif, decomposition du TRI, multiple exige, croissance exigee, taille, tranches)
   2. attribution des niveaux de couleur selon le bareme du fichier A (section 13)
   3. controles automatiques (ordre des prix, residus, garde-fous de clause, coherence du verdict)
-  4. rendu HTML autonome fond noir (le livrable)
+  4. rendu HTML autonome du Carnet ou du dossier spécialisé
   5. ligne NICO de 19 champs et résumé de chat
   6. module pré-rentabilité « 🚀 Le pari » (V26.5), déclenché seul quand le BPA de base est ≤ 0
+  7. chapitre « 🎩 Mister Market » (V27.4) : l'offre du jour face à l'habitude, en lecture seule
 
 Aucun appel reseau. Les seuils sont ici ET dans le fichier A : ne jamais modifier l'un sans l'autre.
 """
@@ -23,10 +24,20 @@ TOB, TAX_PV = 0.0035, 0.10
 REGLAGES_FORMAT = 'reglages-1'          # V26.7 : clé des réglettes indépendante du numéro de version
 REGLAGES_ANCIENS = ('V26.6', 'V26.5.1', 'V26.5')  # clés des versions précédentes, relues si la nouvelle est vide
 POIDS_DEF = {'baissier': .25, 'central': .50, 'haussier': .25}
-VERSION = "V27.3.1"
-VERSION_DATE = "25/11/2026"
+VERSION = "V27.5.1"
+VERSION_DATE = "28/11/2026"
 DEVISES_SANS_DECIMALES = frozenset('BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split())
 # Journal des versions archive dans NICO_Historique_Versions.md (hors Projet, sur le PC de Nico).
+# V27.4 : chapitre « 🎩 Mister Market » (salle d'audience) — offre du jour jugée face à l'habitude et au business :
+#         multiple juste = médiane historique (PER, ou P/S si BPA de base ≤ 0) × juges quanti / quali / perspectives (±15 % chacun),
+#         président = rendement attendu au cours face au taux exigé ; score /100 en 5 crans (Arnaque → Très belle offre).
+#         Lecture seule : prix, taux, taille, confiance, décision et ligne NICO inchangés (VERSION_VALORISATION reste V27.3).
+# V27.4.1 : contre-vérification ChatGPT — métrique FCF jamais lue comme un BPA, exercices clos triés sans doublon,
+#           président récusé si unités ou devise incohérentes, entrées mal typées tolérées, score affiché tronqué, seuils sur ratio brut.
+# V27.4.2 : base V27.3.3 (Plan de la visite, fiche du bien Lynch, stade de vie, maison PEB) ; Mister Market inséré avant
+#           « Prix et scénarios » ; cours/devise contrôlés avant le multiple de repli, 3 exercices annuels clos distincts,
+#           dates impossibles rejetées, années « e », Pari seulement s'il gouverne la ligne, décomposition masquée en PER
+#           hors trésorerie sans variations hors cash, médiane sans débordement.
 # V26.7 : « ⛏️ L'actif » pour les minières et pétrolières (profil.actifs) — trois prix de la matière fixés par une règle (R9),
 #         valeur = FCF à chaque prix sur la durée de vie des réserves, prix = min(taux exigé net au central, baissier ÷ 0,6),
 #         taux de base 12 % pour le Bouclier + juridiction (seulement dans le taux, R3), grille Actifs /100 comme porte ;
@@ -1202,7 +1213,7 @@ def calculer(D, sans_valorisation=False):
     R['retenu'] = min(dispo) if dispo else None
     R['niv_retenu'] = L_RDT_TX(R['retenu'], R.get('tx'))
 
-    mact = valo.get('multiple_actuel')
+    mact = multiple_de_reference(D, valo.get('multiple_actuel')) if valo.get('per_au_cours_reference') is True else valo.get('multiple_actuel')
     R['tri_mult_constant'] = tri(flux(cours, C, ctx, 4, mact)[0]) if num(mact) else None
     A_ = tri(flux(cours, C, ctx, 4, mact, divs=False)[0]) if num(mact) else None
     B_ = tri(flux(cours, C, ctx, 4, mact)[0]) if num(mact) else None
@@ -2755,7 +2766,7 @@ def rendu(D, R):
     A('<meta name="viewport" content="width=device-width,initial-scale=1">')
     A('<title>Dossier %s \u2014 %s</title><style>%s%s%s%s%s%s</style></head><body><div class="wrap">' % (
         esc(meta.get('societe')), esc(meta.get('ticker')), CSS, CSS_V24, CSS_V25, CSS_V254, CSS_V255 + CSS_PARTITION + CSS_SIGNAUX,
-        CSS_V26 + CSS_DERNIERS_RESULTATS + CSS_VISITE + (CSS_AJUSTEMENT_PRIX if ajustement else '') + (CSS_PARI if (R.get('pari') or {}).get('actif') else '')
+        CSS_V26 + CSS_DERNIERS_RESULTATS + CSS_VISITE + CSS_MISTER_MARKET + (CSS_AJUSTEMENT_PRIX if ajustement else '') + (CSS_PARI if (R.get('pari') or {}).get('actif') else '')
         + (CSS_PARI + CSS_ACTIF if actif and not (R.get('pari') or {}).get('actif') else '')))
 
     # -- en-tete
@@ -2791,17 +2802,10 @@ def rendu(D, R):
     if R.get('calc') and not R.get('valorisation_valide'):
         A('<div class="c" style="border-color:var(--l2)">Prix indicatifs uniquement. Ancrage terminal à corriger avant toute décision.</div>')
     v = D.get('verdict') or {}
-    S_('ouverture')
-    A(entete_html(D, R))
-    A(business_html(D))
-    A(verdict_titre_html(R))
-    A(boussole_html(D))
-    S_('alertes')
+    S_('actualite')
     if G(D, 'resultats.publication.remplace_actualite') is not True or not R.get('derniers_resultats'):
         A(actualite_majeure_html(D))
-    A(flags_html(R))
     risques = fiches_risque(D)
-    A(risques_majeurs_html(risques))
     S_('controles_decision')
     _B = R.get('voie_b') or {}
     A('<div class="c"><h3>Les portes de l\u2019achat</h3><div>%s</div><div class="sub">Voie A : il faut tout en vert ; '
@@ -2921,8 +2925,6 @@ def rendu(D, R):
 
     S_('prix')
     PA = R.get('PA')
-    A(reperes_prix_html(D, R))
-
     srows = ''
     for nom in ('baissier', 'central', 'haussier'):
         sc = (valo.get('scenarios') or {}).get(nom)
@@ -2950,6 +2952,7 @@ def rendu(D, R):
           bdg('Part du multiple %s %%' % fr(R.get('part_mult'), 0), R.get('niv_part', 'gris')) if num(R.get('part_mult')) else '',
           esc(valo.get('seconde_methode') or 'n.d.')))
     if ajustement:
+        S_('ajustement_prix')
         A(ajustement_prix_html(ajustement))
     # V23.1 : bloc « Robustesse du rendement » retire (demande de Nico, 30/10/2026) ; calculs conserves dans le moteur.
 
@@ -3046,11 +3049,13 @@ def rendu(D, R):
         prix = ('<p class="sub">Sans bénéfice, le BPA × PER n’a pas de sens : les prix, le plancher et le pile ou face sont ceux '
                 'de la station <a href="#pari">🚀 Le Pari</a>.</p>')
     else:
-      prix = (T_('prix_avertissement', 'audit') + note_prix
-            + ('<h3>Scénarios de sortie et cours actuel</h3>' + regle if regle else '')
-            + T_('prix') + ('<p>%s</p>' % esc(q3) if q3 and voie != 'B' else '')
-            + (pile_face_html(R) if voie != 'B' else '') + T_('plancher', 'prix_tri')
-            + pari_html(D, R, confiance_arbitree or voie != 'A'))
+        prix = (T_('prix_avertissement') + reperes_prix_html(D, R) + T_('prix')
+                + visite_details('Hypothèses de valorisation et protections',
+                                 T_('audit') + note_prix
+                                 + ('<h3>Scénarios de sortie et cours actuel</h3>' + regle if regle else '')
+                                 + ('<p>%s</p>' % esc(q3) if q3 and voie != 'B' else '')
+                                 + T_('plancher', 'prix_tri') + pari_html(D, R, confiance_arbitree or voie != 'A'))
+                + visite_details('Ajuster mon prix d’achat', T_('ajustement_prix')))
     gouvernance = dossier_detail('Gouvernance et exécution', T_('direction') + _sur(signaux_html, D, R))
     qualite = (T_('piliers') + revenus_html(D) + T_('resultats', 'rentabilite')
                + gouvernance + angles_morts_html(R) + monde_html(R))
@@ -3084,24 +3089,15 @@ def rendu(D, R):
     _as = _sur(actif_station, D, R, defaut=None) if actif else None  # V26.7 : station « ⛏️ L'actif » après Qualité
     if _as:
         stations.insert(1, _as)
-    couleurs = ','.join('var(--rail-%s)' % x['couleur'] for x in stations)
-    rail = ('<main class="rail-vertical" style="--rail-degrade:linear-gradient(%s)">%s%s</main>' % (
-        couleurs if len(stations) > 1 else couleurs + ',' + couleurs,
-        ''.join(chapitre_rail(D, i, x) for i, x in enumerate(stations, 1)), terminus_html(D, R)))
     action = R.get('action') or {}
     indicateurs = {cle_lecture(suivi_risque(r)) for r in risques} | {
         cle_lecture(r.get('indicateur')) for r in risques}
     voyants = list(dict.fromkeys(v for v in (action.get('voyants') or []) if cle_lecture(v) not in indicateurs))
     suivi = '<div class="c"><h3>Autres points de suivi</h3><ul>%s</ul></div>' % ''.join(
         '<li>%s</li>' % esc(x) for x in voyants) if voyants else ''
-    annexe = T_('sources') + dossier_detail('Coulisses', T_('coulisses', 'taux_exige'))
-    memo = pour_memoire_html(D, R, croissance, longevite, prix, confiance_arbitree) if not sans_valo and voie not in ('A', 'pari', 'actif') else ''
+    annexe = T_('sources') + visite_details('Horizon et taux exigé', T_('coulisses', 'taux_exige'))
     tactique = voie_b_html(D, R) if not sans_valo and voie not in ('B', 'pari', 'actif') else ''
     controles_decision = '' if (pari or actif or sans_valo) else T_('controles_decision') + porte_ouverture_html(D, R)
-    raccourci_prix = '<p><a href="#nico-ajustement">🎚 Ajuster mon prix d’achat</a></p>' if ajustement else ''
-    lecture_annexe = arbitre if voie not in ('A', 'B') and not memo else ''
-    cash = cash_action_html(R)
-    cash_en_tete = bool(G(R, 'cash_action.decisif'))
     # V27.2 : présentation « La visite » ; données et calculs inchangés.
     return rendu_visite(D, R, BK, stations, voie, prix, croissance, longevite, gouvernance,
                         resultats, suivi, annexe, tactique, controles_decision)
@@ -3871,12 +3867,6 @@ def gravite_risque(valeur):
     return 5 if g & {'faible', 'mineur', 'mineure', 'bas', 'basse', 'low'} else 'gris'
 
 
-def risques_majeurs_html(risques):
-    liens = ['<li><a href="#risque-%s">%s</a></li>' % (i, esc(r['fait']))
-             for i, r in enumerate(risques, 1) if gravite_risque(r.get('gravite')) == 2 and r.get('fait')]
-    return encart_alerte('Risques majeurs', '<ul>%s</ul>' % ''.join(liens), 'rouge') if liens else ''
-
-
 def registre_html(risques):
     cartes = []
     for i, r in enumerate(risques, 1):
@@ -4429,6 +4419,22 @@ def taille_txt(R):
     return '%s %s %%' % ('plafond conditionnel' if tl.get('statut') == 'conditionnel' else 'max', fr(tl['max'], 1))
 
 
+def mm_resume(R):
+    """V27.4 : une ligne Mister Market pour le résumé de chat."""
+    MM = R.get('mister_market') or {}
+    if MM.get('score') is not None:
+        return '🎩 Mister Market : %s %s · %s/100%s%s' % (
+            MM['ico'], MM['verdict'], MM['score_aff'],
+            (' · %s payé %s× pour %s× juste (habituel %s×)' % (MM['metrique'], fr(MM['actuel'], 1), fr(MM['juste'], 1), fr(MM['mediane'], 1)))
+            if 'juste' in MM else ' · historique : %s' % MM.get('abstention', 'abstention'),
+            (' · rendement %s %% vs exigé %s %%' % (fr(MM['rdt'], 1), fr(MM['tx'], 1))) if 'd' in MM else (' · ' + MM.get('president_recuse', 'rendement n.d.')))
+    if MM:
+        return '🎩 Mister Market : offre non jugée (%s)' % (
+            'bloc mister_market absent' if not MM.get('renseigne') else '%s ; %s' % (
+                MM.get('abstention', 'données insuffisantes'), MM.get('president_recuse') or 'rendement au cours n.d.'))
+    return ''
+
+
 def resume(D, R):
     meta = D.get('meta') or {}; v = D.get('verdict') or {}
     if (G(R, 'pari.actif') and not G(R, 'pf.tactique_ligne')) or G(R, 'actifs.actif') or R.get('exclusion') or R.get('assurance_or'):
@@ -4442,6 +4448,7 @@ def resume(D, R):
             '' if R.get('exclusion') else pari_resume(R, meta.get('devise')),
             '' if R.get('exclusion') else actif_resume(R, meta.get('devise')),
             synthese_signaux(R),
+            mm_resume(R),
             ('🎼 Bloc : %s — %s%s' % (G(R, 'partition.nom'), G(R, 'partition.justif'), (' · ⚠️ ' + ' · '.join(
                 a for _, a in G(R, 'partition.alertes'))) if G(R, 'partition.alertes') else '')) if G(R, 'partition.bloc') else '',
             R['nico'],
@@ -4542,6 +4549,8 @@ def resume(D, R):
     M7 = R.get('monde') or {}
     if M7:
         L.append('🌍 Apport au monde : %s (+%s / −%s)' % (M7.get('lab', 'n.d.'), M7.get('P', 0), M7.get('N', 0)))
+    if mm_resume(R):
+        L.append(mm_resume(R))
     if WARN:
         L.append('\u26a0\ufe0f ' + ' \u00b7 '.join(WARN))
     L.append(R['nico'])
@@ -6826,7 +6835,7 @@ def avenir_html(D, R):
     return '<section class="c"><h3>🔮 Le problème existera-t-il encore ?</h3>%s%s</section>' % (lecture, suite)
 
 
-def entete_html(D, R):
+def reperes_liquidite_html(D):
     meta = D.get('meta') or {}
     cap = vv(meta.get('capitalisation_musd'))
     vol = vv(meta.get('volume_median_eur_jour'))
@@ -6836,15 +6845,16 @@ def entete_html(D, R):
     if num(vol) and vol > 0:
         repere.append('%s €/jour de volume médian · un ordre de 20 000 € représente %s %% de ce volume'
                       % (fr(vol, 0), fr(100 * (20000 / vol), 1)))
+    return '<p class="sub">%s</p>' % esc(' · '.join(repere)) if repere else ''
+
+
+def entete_html(D, R):
+    meta = D.get('meta') or {}
     infos = ' · '.join(str(x) for x in (R.get('ticker') or meta.get('ticker'), meta.get('secteur'), meta.get('pays')) if x)
     action = R.get('action') or {}
     cours = None if action.get('cours_invalide') else vv(meta.get('cours'))
-    Pt = R.get('partition') or {}
-    bloc_html = ('<p class="bloc-entete"><span class="bloc-badge bloc-%s">%s</span> %s</p>' % (
-        esc(Pt['bloc'].lower().replace('à ', 'a-').replace(' ', '-')), esc(Pt.get('nom') or ''), esc(Pt.get('justif') or ''))) if Pt.get('bloc') else ''
-    return ('<header class="dossier-entete"><h1>%s</h1><p class="sub">%s</p>%s%s%s</header>') % (
-        esc(meta.get('societe') or 'Dossier NICO'), esc(infos), bloc_html,
-        '<p class="sub">%s</p>' % esc(' · '.join(repere)) if repere else '',
+    return ('<header class="dossier-entete"><h1>%s</h1><p class="sub">%s</p>%s</header>') % (
+        esc(meta.get('societe') or 'Dossier NICO'), esc(infos),
         '<p class="dossier-cours">%s</p>' % prix_affiche(cours, str(meta.get('devise') or ''), precis=True) if num(cours) and cours > 0 else '')
 
 
@@ -6883,14 +6893,6 @@ def route_rail(R):
         if b.get('statut') in ('OUVERTE', 'EN ATTENTE', 'HORS ZONE', 'À DOCUMENTER'):
             return 'B'
     return 'fin'
-
-
-def verdict_titre_html(R):
-    recit = R.get('recit') or {}
-    if not recit:
-        return ''
-    return '<div class="rail-verdict"><span class="p1-etiq p1-e-%s">%s</span><h2>%s</h2></div>' % (
-        recit['couleur'], esc(recit['etiquette']), esc(recit['titre']))
 
 
 CHAMPS_THESE = (
@@ -7225,10 +7227,16 @@ def conclusion_html(D, R):
     if not act:
         return ''
     raison = raison_decision(D, R, action)
-    return ('<aside class="c rail-conclusion" id="conclusion"><h2>🧭 Conclusion</h2>%s%s%s'
+    titre = {'ACHETER': '✍️ Coup de cœur, je signe', 'ATTENDRE LE PRIX': '🏷️ J’attends mon prix',
+             'NE PAS ACHETER': '🚪 Je passe mon tour'}.get(act, '🧭 La décision')
+    fiches = fiches_risque(D)
+    fiche = risque_prioritaire(D) or next((r for r in fiches if r.get('fait') and gravite_risque(r.get('gravite')) == 2), None)
+    risque = ('<p class="vis-risque"><b>🚨 Risque à vérifier</b> · <a href="#risque-%s">%s</a></p>' % (
+        fiches.index(fiche) + 1, esc(fiche.get('fait') or fiche['indicateur']))) if fiche else ''
+    return ('<aside class="c rail-conclusion" id="conclusion"><h2>%s</h2>%s%s%s%s'
             '<a href="#decision">Voir le plan et les seuils de suivi</a></aside>') % (
-                bdg(act, action.get('lvl') or 'gris', 'gros wrap'),
-                '<p>%s</p>' % esc(raison) if raison else '', these_etat_html(D, R))
+                esc(titre), bdg(act, action.get('lvl') or 'gris', 'gros wrap'),
+                '<p>%s</p>' % esc(raison) if raison else '', these_etat_html(D, R), risque)
 
 
 def terminus_html(D, R):
@@ -7249,7 +7257,7 @@ def terminus_html(D, R):
     niv = action.get('lvl')
     couleur = {1: 'rouge', 2: 'rouge', 3: 'orange', 4: 'jaune', 5: 'vert', 6: 'vert'}.get(niv, 'gris')
     return ('<section class="rail-chap rail-%s" id="decision"><span class="rail-point" aria-hidden="true">🧭</span>'
-            '<h2>Plan et suivi</h2><div class="rail-decision"><p><a href="#conclusion">Revenir à la conclusion</a></p>'
+            '<h2>🔑 Plan et portefeuille</h2><div class="rail-decision">'
             '%s%s%s%s%s</div></section>') % (
         couleur, '<ol class="rail-plan">%s</ol>' % steps if steps else '',
         bdg(suivi, L_LAB('suivi', suivi), 'wrap') if suivi else '',
@@ -9774,14 +9782,10 @@ def synthese_decisive_html(D, R):
         morceaux.append(esc(R['cash_non_prouve']))
     if num(R.get('tri_mult_constant')) and not (G(R, 'actifs.actif') or G(R, 'pari.actif')):
         morceaux.append('À multiple constant : <b>%s %%/an</b> pour %s %% exigés.' % (fr(R['tri_mult_constant'], 1), fr(R['tx'], 1)))
-    fiche = risque_prioritaire(D) or {}
     protection = G(D, 'lecture.pre_mortem') or {}
     if isinstance(protection, dict) and isinstance(protection.get('rupture'), str) and protection['rupture'].strip():
         morceaux.append('<b>Si le baissier est trop optimiste</b> · %s · test : %s · source : %s' %
                         tuple(esc(protection.get(k) or 'n.d.') for k in ('rupture', 'test', 'source')))
-    elif fiche:
-        morceaux.append('<b>Rupture à confronter au baissier</b> · %s · %s' %
-                        (esc(fiche.get('fait') or 'n.d.'), esc(suivi_risque(fiche))))
     if num(R.get('cap_cours')) and R['cap_cours'] >= 100 and not G(R, 'actifs.actif') and not G(R, 'pari.actif'):
         morceaux.append('<b>Le baissier modélisé conserve tout le capital.</b> Vérifier que la perte durable du cœur de métier a été testée avant de se fier au bonus de taille.')
     taille, capital = G(R, 'taille.max'), R.get('cap_cours')
@@ -9818,7 +9822,7 @@ def synthese_decisive_html(D, R):
         morceaux.append('<details><summary>Chiffres décisifs et provenance</summary><ul>' + ''.join('<li>%s</li>' % esc(t) for t in preuves) + '</ul></details>')
     if R.get('socle_dividende') and not R['socle_dividende']['valide']:
         morceaux.append('<small>Le rôle Socle dividende reste à valider.</small>')
-    return '<aside class="c"><h3>Ce qui décide du dossier</h3>' + ''.join('<div>%s</div>' % t for t in morceaux) + '</aside>' if morceaux else ''
+    return ''.join('<div>%s</div>' % t for t in morceaux)
 
 
 def visite_loyer_donnees(D, R):
@@ -10018,62 +10022,18 @@ def visite_pieces_html(R):
     return '<div class="vis-pieces">%s</div>' % ''.join(pieces)
 
 
-def visite_alerte_prioritaire(D):
-    f = risque_prioritaire(D)
-    if not f:
-        return '<p class="sub">Risque prioritaire non renseigné : cela ne signifie pas absence de risque.</p>'
-    return '<aside class="vis-risque"><strong>🚨 À regarder avant la visite</strong><p>%s</p><p class="sub">%s</p></aside>' % (
-        esc(f.get('fait') or 'Risque à documenter.'), esc(suivi_risque(f)))
-
-
-def visite_offre_html(D, R):
-    action = R.get('action') or {}
-    act = action.get('act') or 'À DOCUMENTER'
-    libelle = {'ACHETER': '✍️ Coup de cœur, je signe',
-               'ATTENDRE LE PRIX': '🏷️ Coup de cœur, j’attends mon prix',
-               'NE PAS ACHETER': '🚪 Je passe mon tour'}.get(act)
-    if not libelle:
-        if act.startswith(('NE PAS ACHETER', 'SORTIR', 'VENDRE', 'ALLÉGER')):
-            libelle = '🚪 ' + act
-        elif act.startswith(('ACHAT TACTIQUE', 'ACHETER', 'RENFORCER')):
-            libelle = '✍️ ' + act
-        elif act.startswith(('ATTENDRE', 'SURVEILLER', 'DOCUMENTER', 'VÉRIFIER', 'DOSSIER')):
-            libelle = '🤔 À revisiter'
-        else:
-            libelle = '🔑 ' + act
-    plan = terminus_html(D, R).replace('<h2>Plan et suivi</h2>', '<h2>🔑 Mon offre · plan et suivi</h2>')
-    c = G(R, 'confiance.pct')
-    conf = (' · 🎯 confiance <b>%s %%</b> %s' % (fr(c, 0), esc(contexte_confiance(D, R)))
-            if num(c) and not (R.get('exclusion') or R.get('assurance_or')) else '')
-    phrase = '<div class="vis-offre"><h3>%s</h3><p>Décision du moteur : <b>%s</b>%s</p><p>%s</p></div>' % (
-        esc(libelle), esc(act), conf, esc(raison_decision(D, R, action)))
-    return plan.replace('<div class="rail-decision">', '<div class="rail-decision">' + phrase, 1)
-
-
 def visite_annonce_html(D, R, data):
-    titre = ('🏗️ Un bien en construction' if data['pari'] else '🏢 Un bien à examiner')
-    if R.get('assurance_or'):
-        titre = '🟡 Un actif de protection'
-    elif G(R, 'actifs.actif'):
-        titre = '⛏️ Un actif et sa durée de vie'
+    lynch, stade = visite_profil(D, R)
+    reperes = ([f'Peter Lynch · {lynch[1]}'] if lynch else []) + ([f'Stade de vie · {VISITE_CYCLE[stade][0]}'] if stade else [])
+    profil = ('<a class="vis-profil" href="#fiche-bien"><b>🏠 La fiche du bien</b>%s</a>' % ''.join(
+        '<span>%s</span>' % esc(rep) for rep in reperes)) if reperes else ''
     prix = ('<span>🏷️ Prix d’achat du moteur ≤ <b>%s %s</b></span>' %
             (fplafond(data['prix'], data['devise']), esc(data['devise']))) if num(data['prix']) else '<span>🏷️ Prix d’achat publiable : n.d.</span>'
     if data['prix'] is not None and (G(R, 'action.act', '').startswith(('NE PAS', 'DOCUMENTER', 'ATTENDRE LA CONFIRMATION'))):
         prix = prix.replace('Prix d’achat du moteur', 'Prix indicatif · conditions à remplir')
-    cap = R.get('cap_cours')
-    preservation = ('<span>🛡️ Baissier modélisé au cours : <b>%s/100 préservés</b> · estimation</span>' % fr(cap, 0)) if num(cap) else ''
-    premiere = data['annees'][0] if data['annees'] else {}
-    cash = premiere.get('cash')
-    ratio = 100 * cash / data['cours'] if num(cash) and num(data['cours']) and premiere.get('visible') is not False else None
-    accroche = ('<div class="vis-accroche"><span>Cash annuel produit / cours actuel · %s</span><strong>%s</strong>'
-                '<small>Estimation économique · dividendes présentés séparément</small></div>') % (
-                    esc(premiere.get('annee') or 'exercice n.d.'), '%s %%' % fr(ratio, 0) if num(ratio) else 'n.d.')
     return ('<section class="vis-annonce" id="annonce"><div><p class="vis-kicker">📋 L’ANNONCE · LA VISITE NICO</p>'
-            '%s<p class="sub">%s</p>%s<div class="vis-reperes">%s%s</div>'
-            '<p class="vis-sous-titre">Les revenus, les fondations, les travaux, puis le prix.</p>'
-            '<div class="vis-ancrages"><a href="#loyer">💶 Voir le loyer</a><a href="#detecteurs">🚨 Voir les risques</a>'
-            '<a href="#decision">🔑 Voir l’offre</a><a href="#boussole">🎯 Rendement × confiance</a><a href="#ligne-tri">Copier la ligne TRI</a></div></div>%s</section>') % (
-                entete_html(D, R), titre, visite_tuiles_html(D, R, data), prix, preservation, visite_certificat(D, R))
+            '%s%s%s<div class="vis-reperes">%s</div></div>%s</section>') % (
+                entete_html(D, R), profil, visite_tuiles_html(D, R, data), prix, visite_certificat(D, R))
 
 
 def _visite_tx(R):
@@ -10228,10 +10188,515 @@ def visite_boussole_html(D, R, data):
             'Il ne change ni le prix, ni le taux exigé, ni la décision : en cas de blocage, la décision du moteur prime.</p></section>') % (esc(phrase), ''.join(svg))
 
 
-def visite_chapitre(cle, numero, titre, question, contenu):
-    return ('<section class="vis-station" id="%s"><div class="vis-num">%s</div>'
-            '<h2>%s</h2><p class="vis-question">%s</p><div class="vis-contenu">%s</div></section>') % (
-                cle, numero, titre, question, contenu or '<p class="sub">n.d. · éléments non renseignés</p>')
+# ---------------------------------------------------------------- V27.4 : 🎩 Mister Market (lecture seule)
+MM_JUGE_MAX = 15.0          # prime ou décote maximale par juge (quanti, quali, perspectives), en %
+MM_HIST_MIN = 3             # années d'historique minimum pour que le juge Historique siège
+MM_POIDS = {'president': 0.40, 'historique': 0.25, 'juges': 0.35}
+MM_CRANS = ((80, 'Très belle offre', 'l5', '💚'), (60, 'Belle offre', 'l5', '🟢'), (40, 'Prix plein', 'l4', '🟡'),
+            (20, 'Offre gonflée', 'l3', '🟠'), (-1, 'Arnaque', 'l2', '🔴'))
+
+
+def _mm_juge(x):
+    """[pct, texte] ou {'pct':…, 'texte':…} -> (pct borné ou None, texte)."""
+    if isinstance(x, dict):
+        p, t = _nb(x.get('pct')), x.get('texte') or ''
+    elif isinstance(x, (list, tuple)) and x:
+        p, t = _nb(x[0]), (x[1] if len(x) > 1 else '') or ''
+    else:
+        p, t = _nb(x), ''
+    t = t if isinstance(t, str) else str(t)
+    if not num(p):
+        return None, t
+    return max(-MM_JUGE_MAX, min(MM_JUGE_MAX, p)), t
+
+
+def _mm_norm_metrique(x):
+    d = str(x or '').upper().replace(' ', '')
+    return ('PER' if d in ('PER', 'PE', 'P/E', 'PRICE/EARNINGS') else
+            'P/S' if d in ('P/S', 'PS', 'PRICE/SALES', 'P/CA', 'PSR') else d)
+
+
+def _mm_bpa_base(D):
+    """(BPA de base, provenance, la valorisation est-elle en BPA ?). V27.4.1 : la métrique FCF n'est jamais lue comme un BPA."""
+    mv = _sans_accent(vv(G(D, 'valo.metrique')) or '').lower().strip()
+    valo_bpa = (not mv) or any(x in mv for x in ('bpa', 'eps', 'benefice'))
+    if valo_bpa:
+        k = 'base_normalisee' if num(vv(G(D, 'valo.base_normalisee'))) else 'base_publiee'
+        b = vv(G(D, 'valo.' + k))
+        if num(b):
+            return b, 'valo.' + k, True
+    tb = G(D, 'croissance.tableau')
+    tb = tb if isinstance(tb, dict) else {}
+    annees = [str(a) for a in tb.get('annees')] if isinstance(tb.get('annees'), list) else []
+    na = len(annees)
+    ne = _nb(tb.get('n_estime'))
+    if num(ne) and float(ne).is_integer() and 0 <= ne <= na:
+        ne = int(ne)
+    else:  # V27.4.2 : même détection que calc_sources, par les années marquées « e »
+        ne = sum(1 for a in annees if re.search(r'\d{4}\s*[eE]\b|\d{4}[eE]$', a))
+    serie = [_nb(v) for v in _ligne(_lignes_valides(tb), 'BPA', 'EPS')][:max(0, na - ne)]
+    publies = [v for v in serie if num(v)]
+    return (publies[-1], 'dernier BPA publié du tableau', valo_bpa) if publies else (None, '', valo_bpa)
+
+
+def _mm_pari_gouverne(R):
+    """V27.4.2 : le pari gouverne seulement s'il est actif, hors Actifs, exclusion et plan tactique Voie B inscrit au registre."""
+    return bool(G(R, 'pari.actif')) and not G(R, 'actifs.actif') and not R.get('exclusion') \
+        and not G(R, 'pf.tactique_ligne')
+
+
+def _mm_metrique(D, R):
+    """PER si le BPA de base est positif, P/S s'il est ≤ 0 ou si le pari gouverne (V27.4 : toutes les sociétés)."""
+    if _mm_pari_gouverne(R):
+        return 'P/S', 'le pari gouverne la ligne : prix / chiffre d’affaires', False
+    b, src, valo_bpa = _mm_bpa_base(D)
+    if num(b):
+        if b <= 0:
+            return 'P/S', 'BPA de base ≤ 0 (%s) : prix / chiffre d’affaires' % src, valo_bpa
+        return 'PER', 'BPA de base positif (%s) : prix / bénéfice' % src, valo_bpa
+    decl = _mm_norm_metrique((D.get('mister_market') or {}).get('metrique') if isinstance(D.get('mister_market'), dict) else '')
+    if decl in ('PER', 'P/S'):
+        return decl, 'BPA non documenté : métrique déclarée retenue', False
+    return 'PER', 'BPA non documenté', False
+
+
+def _mm_score_hist(r):
+    """Ratio multiple payé / multiple juste -> 0..100 (1,0 = 50 ; 0,6 et moins = 100 ; 1,8 et plus = 0)."""
+    if r <= 0.6:
+        return 100.0
+    if r <= 1.0:
+        return 100 - (r - 0.6) / 0.4 * 50
+    return max(0.0, 50 - (r - 1.0) / 0.8 * 50)
+
+
+def _mm_score_president(d):
+    """Écart rendement attendu − taux exigé (pts) -> 0..100, calé sur la grille de Nico (seuil, −5, −10)."""
+    if d >= 5:
+        return 100.0
+    if d >= 0:
+        return 60 + d / 5 * 40
+    return max(0.0, 60 + d / 10 * 60)
+
+
+def _mm_historique(brut, date_eval):
+    """V27.4.1 : exercices clos avant l'évaluation, sans doublon, triés, 10 au plus. -> (points, motif d'écart)."""
+    if brut is None:
+        return [], ''
+    if not isinstance(brut, (list, tuple)):
+        return [], 'historique mal formé (liste attendue)'
+    vus, ecartes = {}, 0
+    for p in brut:
+        if not (isinstance(p, (list, tuple)) and len(p) >= 2):
+            ecartes += 1
+            continue
+        lab, v = str(p[0]).strip(), _nb(p[1])
+        d = _date(lab)
+        if d is None and not re.search(r'\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}', lab):
+            m = re.search(r'(?<!\d)(19|20)\d{2}(?!\d)', lab)  # « 2025 », « FY2025 » : clôture au 31/12
+            d = datetime.date(int(m.group(0)), 12, 31) if m else None
+        # V27.4.2 : une date complète impossible (31/02/2023) est rejetée, jamais convertie au 31/12
+        if d is None or not num(v) or not math.isfinite(v) or v <= 0 or (date_eval and d >= date_eval):
+            ecartes += 1
+            continue
+        # un exercice par année de clôture : plusieurs dates de la même année (trimestres) n'en font qu'un,
+        # la clôture la plus tardive l'emporte, puis la dernière saisie à date égale
+        if d.year not in vus or d >= vus[d.year][0]:
+            if d.year in vus:
+                ecartes += 1
+            vus[d.year] = (d, lab, v)
+        else:
+            ecartes += 1
+    pts = [(lab, v) for _y, (d, lab, v) in sorted(vus.items())][-10:]
+    return pts, ('%s point(s) écarté(s) : exercice non clos à l’évaluation, date illisible ou impossible, '
+                 'même exercice déjà compté ou valeur ≤ 0' % ecartes) if ecartes else ''
+
+
+def multiple_de_reference(D, multiple):
+    ref = G(D,'meta.reference_cotation')
+    cours = vv(G(D,'meta.cours'))
+    if not isinstance(ref,dict) or not num(multiple) or multiple<=0 or not num(cours) or cours<=0:
+        return None
+    ancien = ref.get('cours')
+    publication = _date_complete(G(D,'resultats.publication.date'))
+    date_ref = _date_complete(ref.get('date'))
+    if not date_ref or (publication and publication>date_ref) or not num(ancien) or ancien<=0:
+        return None
+    return multiple * (cours/ancien)
+
+
+def _calc_mm(D, R, out):
+    mm = D['mister_market']
+    met = out['metrique']
+    # -- historique dans la métrique imposée
+    decl = _mm_norm_metrique(mm.get('metrique'))
+    if decl and decl != met:
+        out['recuse'] = 'historique déclaré en %s alors que le moteur impose le %s : juge Historique récusé' % (mm.get('metrique'), met)
+        warn('Mister Market : ' + out['recuse'] + ' (%s).' % out['metrique_motif'])
+        hist = []
+    else:
+        date_eval = _date(G(D, 'meta.date_eval')) or datetime.date.today()
+        hist, motif = _mm_historique(mm.get('historique'), date_eval)
+        if motif:
+            out['hist_note'] = motif
+            warn('Mister Market : ' + motif + '.')
+    # -- validité des données de prix (V27.4.2 : contrôlée avant tout multiple de repli)
+    cours = _nb(vv(G(D, 'meta.cours')))
+    if G(R, 'actifs.actif'):
+        invalide = '' if cours_actif_valide(D) else 'cours ou devise de l’actif incohérents'
+    else:
+        invalide = (R.get('unites_suspectes') or '') or ('' if num(cours) and math.isfinite(cours) and cours > 0
+                                                          else 'cours nul, négatif ou absent')
+    # -- multiple payé aujourd'hui : l'externe déclaré reste utilisable, le repli calculé sur le cours non
+    actuel = _nb(vv(mm.get('multiple_actuel')))
+    out['actuel_source'] = 'mister_market.multiple_actuel'
+    if not num(actuel) and met == 'PER' and out['valo_bpa'] and not invalide:
+        actuel = _nb(vv(G(D, 'valo.multiple_actuel')))
+        out['actuel_source'] = 'valo.multiple_actuel'
+    if mm.get('per_au_cours_reference') is True and met=='PER':
+        actuel = multiple_de_reference(D, actuel) if not invalide else None
+        out['actuel_source'] = 'PER fournisseur au cours de référence, ajusté au cours du dossier à bénéfice constant'
+    if not (num(actuel) and math.isfinite(actuel) and actuel > 0):
+        actuel = None
+    q, tq = _mm_juge(mm.get('quanti'))
+    l, tl = _mm_juge(mm.get('quali'))
+    p, tp = _mm_juge(mm.get('perspectives'))
+    fact = (1 + (q or 0) / 100) * (1 + (l or 0) / 100) * (1 + (p or 0) / 100)
+    src = mm.get('source')
+    out.update(hist=hist, actuel=actuel, source=src if isinstance(src, str) else '',
+               juges=[('🔢 Quanti', q, tq), ('🏰 Quali', l, tl), ('🔭 Perspectives', p, tp)])
+    # -- juge Historique
+    if len(hist) >= MM_HIST_MIN and actuel is not None:
+        vals = sorted(v for _, v in hist)
+        n = len(vals)
+        med = vals[n // 2] if n % 2 else vals[n // 2 - 1] / 2 + vals[n // 2] / 2  # V27.4.2 : sans débordement
+        juste = med * fact
+        r = actuel / juste
+    if len(hist) >= MM_HIST_MIN and actuel is not None and all(math.isfinite(x) and x > 0 for x in (med, juste, r)):
+        out.update(mediane=med, juste=juste, ratio_habitude=actuel / med, ratio_juste=r,
+                   ecart_juste=100 * (r - 1), s_hist=_mm_score_hist(r))
+    else:
+        out['abstention'] = out.get('recuse') or (
+            'multiple actuel n.d. : le juge Historique s’abstient' if actuel is None else
+            '%s exercice(s) clos distinct(s) : moins de %s, le juge Historique s’abstient' % (len(hist), MM_HIST_MIN)
+            if len(hist) < MM_HIST_MIN else 'multiple hors limites numériques : le juge Historique s’abstient')
+    # -- président : rendement de la branche qui gouverne, si ses unités tiennent
+    rdt, tx = R.get('retenu'), _visite_tx(R)
+    if invalide:
+        out['president_recuse'] = 'président récusé : %s' % invalide
+    elif num(rdt) and num(tx):
+        out.update(rdt=rdt, tx=tx, d=rdt - tx, s_pres=_mm_score_president(rdt - tx))
+    s_j = sum(50 + (x or 0) * 50 / MM_JUGE_MAX for _, x, _t in out['juges']) / 3
+    out['s_juges'] = s_j
+    poids = dict(MM_POIDS)
+    if 's_hist' not in out:
+        poids['president'] += poids.pop('historique')
+    if 's_pres' not in out:
+        poids.pop('president')
+    if 's_hist' not in out and 's_pres' not in out:
+        out['score'] = None
+        chk('🎩 Mister Market (V27.4)', 'n.d.', 'offre non jugée : %s ; %s' % (
+            out.get('abstention', ''), out.get('president_recuse') or 'rendement au cours n.d.'))
+        return
+    tot = sum(poids.values())
+    out['poids_effectifs'] = {k: 100 * poids.get(k, 0) / tot for k in ('president', 'historique', 'juges')}
+    sc = (poids.get('president', 0) * out.get('s_pres', 0) + poids.get('historique', 0) * out.get('s_hist', 0)
+          + poids['juges'] * s_j) / tot
+    out['score_brut'] = sc
+    # -- arbitrage du président (rendement) sur le multiple
+    badge = None
+    if 's_hist' in out and 'd' in out:
+        if out['ratio_juste'] < 1 and out['d'] < 0:
+            sc, badge = min(sc, 39), ('l3', '🪤 Piège possible : le multiple est sous le multiple juste, mais le rendement attendu reste sous ton seuil. '
+                                           'Le marché anticipe peut-être un déclin que l’historique ne montre pas.')
+        elif out['ratio_juste'] > 1.1 and out['d'] >= 0:
+            sc, badge = max(sc, 40), ('l4', '📈 Multiple au-dessus du multiple juste, mais justifié : la croissance permet '
+                                           'encore ton rendement exigé.')
+    out['score'] = sc
+    out['score_aff'] = int(math.floor(sc))  # V27.4.1 : tronqué, le chiffre affiché ne contredit jamais le cran
+    out['badge'] = badge
+    for seuil, lab, lvl, ico in MM_CRANS:
+        if sc >= seuil:
+            out.update(verdict=lab, lvl=lvl, ico=ico)
+            break
+    # -- décomposition : cours = fondamental par action × multiple, dans la métrique imposée
+    dec = mm.get('decomposition')
+    if dec is not None:
+        dm = _mm_norm_metrique(dec.get('metrique')) if isinstance(dec, dict) else ''
+        c_ = _nb(dec.get('cours_pct')) if isinstance(dec, dict) else None
+        f_ = _nb(dec.get('fondamental_pct')) if isinstance(dec, dict) else None
+        if not isinstance(dec, dict) or not (num(c_) and num(f_)):
+            warn('Mister Market : décomposition ignorée (objet {periode, cours_pct, fondamental_pct} attendu).')
+        elif (dm and dm != met) or (out.get('recuse') and dm != met):
+            warn('Mister Market : décomposition ignorée (métrique différente du %s imposé).' % met)
+        elif c_ <= -100 or f_ <= -100:
+            warn('Mister Market : décomposition ignorée (variation ≤ −100 %).')
+        elif met == 'PER' and num(G(R, 'ctx.tn')) and dec.get('hors_tresorerie') is not True:
+            # V27.4.2 : PER hors cash (§8) -> il faut le prix hors cash et le BPA d'exploitation, sinon une hausse
+            # du cours portée par le cash serait attribuée au multiple
+            out['decomp_masquee'] = 'PER hors trésorerie : variations du prix hors cash et du BPA d’exploitation non fournies'
+            warn('Mister Market : décomposition masquée (' + out['decomp_masquee'] + ').')
+        else:
+            per = dec.get('periode')
+            out['decomp'] = dict(periode=per if isinstance(per, str) else '', cours=c_, fond=f_,
+                                 hors_cash=(dec.get('hors_tresorerie') is True),
+                                 mult=100 * ((1 + c_ / 100) / (1 + f_ / 100) - 1))
+    chk('🎩 Mister Market (V27.4)', 'validé', '%s %s · %s/100 · %s%s%s' % (
+        out['ico'], out['verdict'], out['score_aff'], met,
+        (' payé %s× pour %s× juste' % (fr(actuel, 1), fr(out['juste'], 1))) if 'juste' in out else ' · ' + out.get('abstention', ''),
+        (' · ' + out['president_recuse']) if out.get('president_recuse') else ''))
+
+
+def calc_mister_market(D, R):
+    """L'offre du jour face à l'habitude et au business. Ne change ni le prix, ni le taux, ni la décision."""
+    if R.get('exclusion') or R.get('assurance_or'):
+        return
+    met, motif, valo_bpa = _mm_metrique(D, R)
+    out = dict(metrique=met, metrique_motif=motif, valo_bpa=valo_bpa, renseigne=isinstance(D.get('mister_market'), dict))
+    R['mister_market'] = out
+    if not out['renseigne']:
+        chk('🎩 Mister Market (V27.4)', 'n.d.', 'bloc mister_market absent : historique du %s à renseigner' % met)
+        return
+    try:
+        _calc_mm(D, R, out)
+    except Exception as e:  # noqa: BLE001 -- lecture seule : le contrôle reste produit
+        R['mister_market'] = dict(metrique=met, metrique_motif=motif, renseigne=True, score=None,
+                                  abstention='entrée mister_market mal formée (%s)' % type(e).__name__)
+        chk('🎩 Mister Market (V27.4)', 'alerte', 'entrée mal formée (%s : %s) : offre non jugée' % (type(e).__name__, e))
+
+
+def _mm_courbe(M, devise=''):
+    hist, act, med, juste = M['hist'], M['actuel'], M['mediane'], M['juste']
+    vals = [v for _, v in hist] + [act, med, juste]
+    lo, hi = min(vals), max(vals)
+    pad = max(1.0, (hi - lo) * 0.18)
+    lo, hi = max(0.0, lo - pad), hi + pad
+    X0, X1, Y0, Y1 = 46, 600, 250, 26
+    n = len(hist) + 1
+    fx = lambda i: X0 + 10 + i * (X1 - X0 - 20) / float(max(1, n - 1))
+    fy = lambda v: Y0 - (v - lo) / (hi - lo) * (Y0 - Y1)
+    yj, ym, ya = fy(juste), fy(med), fy(act)
+    col = 'var(--l2)' if M['ratio_juste'] > 1.1 else 'var(--l5)' if M['ratio_juste'] < 0.9 else 'var(--l4)'
+    pts = ' '.join('%.1f,%.1f' % (fx(i), fy(v)) for i, (_, v) in enumerate(hist))
+    s = ['<svg viewBox="0 0 640 290" role="img" aria-label="Multiple payé comparé à son historique" font-family="ui-monospace,monospace">'
+         '<title>Zone rouge : tu paies plus que le multiple juste. Zone verte : Mister Market brade.</title>']
+    s.append('<rect x="%s" y="%s" width="%s" height="%.1f" fill="rgba(240,96,95,.13)"/>' % (X0, Y1, X1 - X0, yj - Y1))
+    s.append('<rect x="%s" y="%.1f" width="%s" height="%.1f" fill="rgba(78,222,154,.12)"/>' % (X0, yj, X1 - X0, Y0 - yj))
+    s.append('<rect x="%s" y="%s" width="%s" height="%s" fill="none" stroke="#2b3d42"/>' % (X0, Y1, X1 - X0, Y0 - Y1))
+    s.append('<line x1="%s" x2="%s" y1="%.1f" y2="%.1f" stroke="#7e979d" stroke-width="1.5" stroke-dasharray="6 5"/>' % (X0, X1, ym, ym))
+    s.append('<line x1="%s" x2="%s" y1="%.1f" y2="%.1f" stroke="var(--cy)" stroke-width="2"/>' % (X0, X1, yj, yj))
+    if len(hist) > 1:
+        s.append('<polyline points="%s" fill="none" stroke="#e8f2f4" stroke-width="2.5" stroke-linejoin="round"/>' % pts)
+    for i, (_, v) in enumerate(hist):
+        s.append('<circle cx="%.1f" cy="%.1f" r="3" fill="#e8f2f4"/>' % (fx(i), fy(v)))
+    xa = fx(n - 1)
+    s.append('<line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f" stroke="%s" stroke-width="2.5" stroke-dasharray="3 4"/>' % (
+        fx(n - 2), xa, fy(hist[-1][1]), ya, col))
+    s.append('<circle cx="%.1f" cy="%.1f" r="8" fill="%s" stroke="#000" stroke-width="2"/>' % (xa, ya, col))
+    s.append('<text x="%.1f" y="%.1f" text-anchor="end" fill="%s" font-size="15" font-weight="700" stroke="#0a0b0d" '
+             'stroke-width="5" paint-order="stroke" stroke-linejoin="round">%s× aujourd’hui</text>' % (
+        xa - 14, ya + (20 if ya < Y1 + 30 else -12), col, fr(act, 1)))
+    for v in (lo, hi):
+        s.append('<text x="%s" y="%.1f" text-anchor="end" fill="#7e979d" font-size="12">%s×</text>' % (X0 - 6, fy(v) + 4, fr(v, 0)))
+    s.append('<text x="%.1f" y="%s" text-anchor="middle" fill="#a9c0c5" font-size="12">%s</text>' % (fx(0), Y0 + 20, esc(hist[0][0])))
+    if len(hist) > 2:
+        s.append('<text x="%.1f" y="%s" text-anchor="middle" fill="#a9c0c5" font-size="12">%s</text>' % (fx(n - 2), Y0 + 20, esc(hist[-1][0])))
+    s.append('<text x="%.1f" y="%s" text-anchor="middle" fill="%s" font-size="12" font-weight="700">auj.</text>' % (xa, Y0 + 20, col))
+    s.append('</svg>')
+    return ''.join(s)
+
+
+def mister_market_html(D, R):
+    M = R.get('mister_market')
+    if not M:
+        return ''
+    met = M['metrique']
+    if not M.get('renseigne'):
+        return ('<div class="mm-salle"><p class="sub">🎩 Bloc <code>mister_market</code> non renseigné : historique annuel du %s '
+                '(%s) à fournir pour juger l’offre du jour.</p></div>') % (met, esc(M['metrique_motif']))
+    if M.get('score') is None:
+        return '<div class="mm-salle"><p class="sub">🎩 Offre non jugée : %s ; %s.</p></div>' % (
+            esc(M.get('abstention', '')), esc(M.get('president_recuse') or 'rendement au cours n.d.'))
+    lvl = M['lvl']
+    tampon = '<div class="mm-tampon t-%s">%s %s · %s/100</div>' % (lvl, M['ico'], esc(M['verdict']), M['score_aff'])
+    # -- ce que tu paies face à l'habitude
+    if 'juste' in M:
+        rh, ej, rj = M['ratio_habitude'], M['ecart_juste'], M['ratio_juste']
+        cpaie = 'l2' if rj > 1.1 else 'l5' if rj < 0.9 else 'l4'
+        msg = ('au-dessus du %s juste → tu surpaies' % met if rj > 1.1 else
+               'sous le %s juste → Mister Market brade' % met if rj < 0.9 else 'proche du %s juste → prix de marché normal' % met)
+        paie = ('<div class="mm-carte mm-paie b-%s"><span>Tu paies</span><strong class="t-%s">%s×</strong>'
+                '<small>ton %s habituel (%s× → %s×)</small><em class="t-%s">%s %% %s</em></div>') % (
+                    cpaie, cpaie, fr(rh, 2 if rh < 1 else 1), met, fr(M['mediane'], 1), fr(M['actuel'], 1), cpaie,
+                    fr(ej, 0, True), msg)
+        legende = ('<p class="mm-legende"><span><i class="mm-l-rouge"></i> zone où tu surpaies</span><span><i class="mm-l-vert"></i> zone intéressante</span>'
+                   '<span><i class="mm-l-hab"></i> habituel %s×</span><span><i class="mm-l-juste"></i> %s juste %s×</span></p>') % (
+                       fr(M['mediane'], 1), met, fr(M['juste'], 1))
+        courbe = ('<div class="mm-carte mm-courbe"><span>Le %s que tu paies face à ses %s dernières années</span>'
+                  '<div class="vis-graph-scroll">%s</div>%s</div>') % (met, len(M['hist']), _mm_courbe(M), legende)
+    else:
+        paie = '<div class="mm-carte mm-paie"><span>Tu paies</span><strong class="t-gris">n.d.</strong><small>%s</small></div>' % esc(M.get('abstention', ''))
+        courbe = ''
+    if 'd' in M:
+        cp = _visite_niv_rdt(M['rdt'], M['tx'])
+        pres = ('<div class="mm-carte mm-pres"><span>⚖️ Le président · rendement attendu au cours</span>'
+                '<strong class="t-%s">%s %%<em>/an</em></strong><small>exigé %s %% · %s pts</small></div>') % (
+                    cp, fr(M['rdt'], 1), fr(M['tx'], 1), fr(M['d'], 1, True))
+    else:
+        pres = '<div class="mm-carte mm-pres"><span>⚖️ Le président</span><strong class="t-gris">n.d.</strong><small>%s</small></div>' % esc(
+            M.get('president_recuse') or 'rendement au cours non calculé')
+    # -- les quatre juges
+    def vote(x, contre_si_haut=False):
+        if not num(x):
+            return 'gris', 'non renseigné'
+        if contre_si_haut:
+            return ('l2', 'contre') if x > 1.1 else ('l5', 'pour') if x < 0.9 else ('l4', 'neutre')
+        return ('l5', 'pour') if x > 2 else ('l2', 'contre') if x < -2 else ('l4', 'neutre')
+    juges = []
+    if 'juste' in M:
+        lv, vt = vote(M['ratio_habitude'], True)
+        juges.append(('📜 Historique', '%s %s× vs %s× habituel' % (met, fr(M['actuel'], 1), fr(M['mediane'], 1)), lv, vt, ''))
+    else:
+        juges.append(('📜 Historique', 'abstention', 'gris', 'récusé' if M.get('recuse') else 's’abstient', esc(M.get('abstention', ''))))
+    for nom, x, txt in M['juges']:
+        lv, vt = vote(x)
+        juges.append((nom, esc(txt) or 'n.r.', lv, vt, ('%s %% sur le %s juste' % (fr(x, 0, True), met)) if num(x) else ''))
+    jhtml = ''.join('<div class="mm-juge"><span>%s</span><b>%s</b><i class="mm-vote v-%s">%s</i>%s</div>' % (
+        n, t, lv, vt, ('<small>%s</small>' % d) if d else '') for n, t, lv, vt, d in juges)
+    extra = ''
+    if M.get('badge'):
+        extra += '<p class="mm-badge b-%s">%s</p>' % M['badge']
+    dc = M.get('decomp')
+    if dc:
+        fond = ('BPA d’exploitation' if dc.get('hors_cash') else 'BPA') if met == 'PER' else 'CA par action'
+        cm = 'l2' if dc['mult'] > 10 else 'l5' if dc['mult'] < -10 else 'l4'
+        extra += ('<p class="mm-decomp">%s : ' + ('prix hors cash' if dc.get('hors_cash') else 'cours') + ' <b>%s %%</b> = %s <b>%s %%</b> × %s <b class="t-%s">%s %%</b>%s</p>') % (
+            esc(dc['periode'] or 'Sur la période'), fr(dc['cours'], 0, True), fond, fr(dc['fond'], 0, True), met, cm,
+            fr(dc['mult'], 0, True), ' · le multiple fait l’essentiel du mouvement' if abs(dc['mult']) > abs(dc['fond']) + 10 else '')
+    note = ('<p class="sub">Multiple : %s (%s) · juste = habituel × (1 + quanti) × (1 + quali) × (1 + perspectives), chaque juge borné à ±%s %%. '
+            'Poids appliqués : président %s %% · historique %s %% · trois juges %s %%. Lecture seule : ni le prix d’achat, ni le taux exigé, '
+            'ni la décision ne changent (le risque n’est facturé qu’une fois).%s%s</p>') % (
+                met, esc(M['metrique_motif']), fr(MM_JUGE_MAX, 0), fr(M['poids_effectifs']['president'], 0),
+                fr(M['poids_effectifs']['historique'], 0), fr(M['poids_effectifs']['juges'], 0),
+                (' Source : %s.' % esc(M['source'])) if M.get('source') else '',
+                (' ' + esc(M['hist_note']) + '.') if M.get('hist_note') else '')
+    crans = ''.join('<span class="b-%s%s">%s %s</span>' % (lv, ' on' if lab == M['verdict'] else '', ico, lab)
+                    for _s, lab, lv, ico in reversed(MM_CRANS))
+    return ('<div class="mm-salle"><div class="mm-tete"><span class="vis-kicker">LA SALLE D’AUDIENCE</span>%s</div>'
+            '<div class="mm-grille">%s<div class="mm-cote">%s%s</div></div>'
+            '<div class="mm-juges">%s</div>%s<div class="mm-crans">%s</div>%s</div>') % (
+                tampon, courbe, paie, pres, jhtml, extra, crans, note)
+
+
+CSS_MISTER_MARKET = r'''
+.mm-salle{text-align:left}.mm-tete{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+.mm-tampon{border:3px solid currentColor;border-radius:10px;padding:8px 18px;transform:rotate(-3deg);font:700 clamp(18px,2.4vw,24px) ui-monospace,monospace}
+.mm-grille{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:14px;align-items:stretch}
+.mm-cote{display:flex;flex-direction:column;gap:14px}
+.mm-carte{border:1px solid var(--bord);border-radius:14px;background:#081014;padding:14px 16px;min-width:0}
+.mm-carte>span,.mm-carte small{display:block;font-size:13px;color:var(--txt2);line-height:1.4}
+.mm-carte strong{display:block;font:700 clamp(28px,3.6vw,42px) ui-monospace,monospace;line-height:1.15;margin:4px 0}
+.mm-carte strong em{font-size:.45em;font-style:normal;opacity:.8}.mm-carte>em{display:block;font-style:normal;font-size:14px;margin-top:8px}
+.mm-paie{flex:1}.mm-paie.b-l2{border-color:var(--l2)}.mm-paie.b-l5{border-color:var(--l5)}.mm-paie.b-l4{border-color:var(--l4)}
+.mm-pres{border-color:var(--cy2)}
+.mm-legende{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;font:12px ui-monospace,monospace;color:var(--txt2);margin:8px 0 0}
+.mm-legende span{white-space:nowrap}.mm-legende i{display:inline-block;width:18px;height:10px;border-radius:2px;vertical-align:middle}
+.mm-l-rouge{background:rgba(240,96,95,.35)}.mm-l-vert{background:rgba(78,222,154,.3)}
+.mm-legende i.mm-l-hab{height:0;border-top:2px dashed #7e979d;border-radius:0}.mm-legende i.mm-l-juste{height:0;border-top:2px solid var(--cy);border-radius:0}.mm-courbe svg{display:block;width:100%;min-width:520px;height:auto}
+.mm-juges{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
+.mm-juge{border:1px solid var(--bord);border-radius:12px;padding:12px 14px;background:#081014;min-width:0}
+.mm-juge span{display:block;font-size:13px;color:var(--txt2)}.mm-juge b{display:block;font-size:15px;margin:5px 0 8px;line-height:1.35}
+.mm-juge small{display:block;font-size:12px;color:var(--txt2);margin-top:6px}
+.mm-vote{font-style:normal;font:700 12px ui-monospace,monospace;padding:3px 9px;border-radius:6px;display:inline-block}
+.v-l5{background:rgba(78,222,154,.15);color:var(--l5)}.v-l4{background:rgba(126,151,157,.18);color:#c8d6da}
+.v-l2{background:rgba(240,96,95,.16);color:var(--l2)}.v-gris{background:rgba(126,151,157,.12);color:var(--gris)}
+.mm-badge{margin:14px 0 0;padding:12px 16px;border-radius:12px;font-size:15px;border:1px solid}
+.mm-badge.b-l3{border-color:var(--l3);background:rgba(240,153,74,.1)}.mm-badge.b-l4{border-color:var(--l4);background:rgba(242,207,91,.08)}
+.mm-decomp{margin:14px 0 0;font:15px ui-monospace,monospace;color:var(--txt2)}.mm-decomp b{color:var(--txt)}.mm-decomp b.t-l2{color:var(--l2)}.mm-decomp b.t-l5{color:var(--l5)}.mm-decomp b.t-l4{color:var(--l4)}
+.mm-crans{display:flex;gap:6px;margin:16px 0 6px;flex-wrap:wrap}.mm-crans span{flex:1;min-width:110px;text-align:center;font:12px ui-monospace,monospace;padding:7px 4px;border-radius:8px;opacity:.35;border:1px solid var(--bord)}
+.mm-crans span.on{opacity:1;font-weight:700;border-width:2px}.mm-crans .b-l5{color:var(--l5)}.mm-crans .b-l4{color:var(--l4)}.mm-crans .b-l3{color:var(--l3)}.mm-crans .b-l2{color:var(--l2)}
+.mm-crans span.on.b-l5{border-color:var(--l5)}.mm-crans span.on.b-l4{border-color:var(--l4)}.mm-crans span.on.b-l3{border-color:var(--l3)}.mm-crans span.on.b-l2{border-color:var(--l2)}
+@media(max-width:760px){.mm-grille{grid-template-columns:1fr}.mm-juges{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media print{.mm-courbe svg{min-width:0}}
+'''
+
+
+def visite_chapitre(cle, titre, contenu):
+    return ('<section class="vis-station" id="%s"><h2>%s</h2><div class="vis-contenu">%s</div></section>' % (
+        cle, titre, contenu)) if contenu else ''
+
+
+def visite_details(titre, contenu, cle=None):
+    if not contenu:
+        return ''
+    identifiant = ' id="%s"' % esc(cle) if cle else ''
+    return '<details class="vis-details"%s><summary>%s</summary><div>%s</div></details>' % (
+        identifiant, esc(titre), contenu)
+
+
+VISITE_LYNCH = {
+    'SLOW_GROWER': ('🔑 La maison de rapport', 'Slow grower',
+                    'Le cash après entretien couvre-t-il le dividende ordinaire même en mauvaise année ?'),
+    'STALWART': ('🏘️ L’immeuble établi', 'Stalwart',
+                 'La croissance du bénéfice ou du cash par action suffit-elle au rendement visé à multiple constant ?'),
+    'FAST_GROWER': ('🏗️ L’extension rentable', 'Fast grower',
+                    'Le bénéfice et le cash par action suivent-ils les ventes ? Combien rapportent les nouveaux investissements ?'),
+    'CYCLIQUE': ('🌦️ Le bien saisonnier', 'Cyclique',
+                 'Que vaut le bien avec des marges de milieu de cycle ? Le bilan tient-il au creux ?'),
+    'TURNAROUND': ('🛠️ La rénovation', 'Turnaround',
+                   'La marge ou le cash opérationnel se redresse-t-il dans les publications ? Le financement couvre-t-il les travaux ?'),
+    'ASSET_PLAY': ('🗺️ La valeur du terrain', 'Asset play',
+                   'Que valent les actifs après dette, passifs et coûts de réalisation ? Comment cette valeur reviendra-t-elle à l’actionnaire ?'),
+}
+
+VISITE_CYCLE = {
+    'DEMARRAGE': ('Démarrage', 'Financer les premiers essais et suivre la trésorerie disponible et la dilution.'),
+    'EXPANSION_PRE_RENTABLE': ('Expansion pré-rentable', 'Vérifier la rentabilité par client ou par unité et financer la trajectoire vers l’autofinancement.'),
+    'CROISSANCE_RENTABLE': ('Croissance rentable', 'Réinvestir tant que les nouveaux projets rapportent suffisamment.'),
+    'MATURITE': ('Maturité', 'Financer l’entretien et les projets rentables, puis restituer le cash excédentaire.'),
+    'RALENTISSEMENT': ('Ralentissement', 'Vérifier le rendement des projets restants, la marge de sécurité du bilan et la couverture des distributions.'),
+    'DECLIN': ('Déclin', 'Préserver les liquidités nécessaires, honorer les engagements puis restituer le surplus réalisable.'),
+}
+
+
+def visite_texte(D, cle):
+    valeur = G(D, 'lecture.' + cle)
+    return valeur.strip() if isinstance(valeur, str) else ''
+
+
+def visite_profil(D, R):
+    if R.get('exclusion') or R.get('assurance_or'):
+        return None, ''
+    lynch = VISITE_LYNCH.get(visite_texte(D, 'lynch.categorie').upper())
+    stade = visite_texte(D, 'cycle_vie.stade').upper()
+    return lynch, stade if stade in VISITE_CYCLE else ''
+
+
+def visite_fiche_bien_html(D, R):
+    """Présente les lectures documentées de l’analyste à côté du métier."""
+    cartes = []
+    lynch, stade = visite_profil(D, R)
+    if lynch:
+        titre, categorie, test = lynch
+        preuve = visite_texte(D, 'lynch.preuve') or 'À documenter.'
+        suivi = visite_texte(D, 'lynch.suivi')
+        cartes.append('<div class="vis-fiche-carte"><h3>Type de bien · Peter Lynch</h3>'
+                      '<strong>%s</strong><p class="sub">%s</p><p><b>Pourquoi ce type ?</b> %s</p>'
+                      '<p><b>À inspecter</b> · %s</p>%s</div>' % (
+                          titre, categorie, esc(preuve), test,
+                          '<p><b>Point de contrôle</b> · %s</p>' % esc(suivi) if suivi else ''))
+
+    if stade:
+        nom, allocation = VISITE_CYCLE[stade]
+        preuve = visite_texte(D, 'cycle_vie.preuve') or 'À documenter.'
+        allocation = visite_texte(D, 'cycle_vie.allocation') or allocation
+        etapes = ''.join('<li%s>%s</li>' % (' aria-current="step"' if code == stade else '', label)
+                         for code, (label, _) in VISITE_CYCLE.items())
+        cartes.append('<div class="vis-fiche-carte"><h3>Stade de vie du bien</h3>'
+                      '<strong>%s</strong><ol class="vis-cycle" aria-label="Stades de vie de l’entreprise">%s</ol>'
+                      '<p><b>Pourquoi ce stade ?</b> %s</p><p><b>Où va le cash ?</b> %s</p></div>' % (
+                          nom, etapes, esc(preuve), esc(allocation)))
+
+    return '<div class="vis-fiche-grille">%s</div>' % ''.join(cartes) if cartes else ''
 
 
 def rendu_visite(D, R, BK, stations, voie, prix, croissance, longevite, gouvernance,
@@ -10240,22 +10705,15 @@ def rendu_visite(D, R, BK, stations, voie, prix, croissance, longevite, gouverna
     def bloc(*cles):
         return ''.join(''.join(BK.get(cle, [])) for cle in cles)
     data = visite_loyer_donnees(D, R)
-    ouverture = (bloc('tete') + visite_annonce_html(D, R, data) + conclusion_html(D, R) + arbitrage_place_html(R) + synthese_decisive_html(D, R) + visite_boussole_html(D, R, data)
-                 + visite_alerte_prioritaire(D) + bloc('alertes'))
-    navs = (('loyer', '💶 Loyer'), ('quartier', '🏘️ Quartier'), ('immeuble', '🏢 Immeuble'),
-            ('qualite', '🛋️ Pièce par pièce'), ('detecteurs', '🚨 Détecteurs'),
-            ('croissance', '📈 Potentiel'), ('prix', '🏷️ Prix'), ('decision', '🔑 Offre'))
-    nav = '<nav class="vis-parcours" aria-label="Parcours de visite">%s</nav>' % ''.join(
-        '<a href="#%s">%s</a>' % p for p in navs)
-    inspection = (resultats if R.get('derniers_resultats') else bloc('resultats'))
-    inspection = ('<div class="vis-inspection"><h3>🔎 Dernière inspection · résultats récents</h3>%s</div>' % inspection
-                  if inspection else '<p class="sub">Dernière inspection : n.d. · publication non renseignée.</p>')
-    # On garde la boussole, l'activité et le positionnement réels, sans inventer de bail ou d'occupation.
-    activite = business_html(D) + verdict_titre_html(R) + boussole_html(D)
-    quartier = bloc('ep1', 'vent') + monde_html(R)
-    immeuble = activite + gouvernance + inspection
-    pieces = visite_pieces_html(R) + revenus_html(D) + bloc('rentabilite')
-    risques = bloc('registre') + suivi + angles_morts_html(R) + cash_action_html(R)
+    decision = conclusion_html(D, R)
+    fiche = (visite_fiche_bien_html(D, R)
+             + visite_details('L’activité, ses revenus et la thèse', business_html(D) + revenus_html(D) + boussole_html(D), 'immeuble'))
+    inspection = (resultats if R.get('derniers_resultats') else bloc('resultats')) + bloc('actualite')
+    risques = visite_details('Détecteurs et travaux · registre des risques', bloc('registre') + suivi, 'detecteurs')
+    etat = (risques + visite_details('Visiter les six pièces · qualité et rentabilité du capital',
+                                     visite_pieces_html(R) + bloc('rentabilite'))
+            + visite_details('Direction, initiés et signaux avancés', gouvernance)
+            + visite_details('Angles morts et vigilance comptable', angles_morts_html(R)))
     station_duree = next((s for s in stations if s['cle'] == 'longevite'), None)
     if station_duree:
         duree = '<h3>%s</h3><p>%s</p>%s' % (esc(station_duree['valeur']), esc(station_duree['reponse']), station_duree['contenu'])
@@ -10263,10 +10721,14 @@ def rendu_visite(D, R, BK, stations, voie, prix, croissance, longevite, gouverna
         l = R.get('longevite') or {}
         duree = '<h3>Durée visible : %s ans · exigée par le cours : %s ans</h3><p>%s</p>%s' % (
             fr(l.get('H'), 0), fr(l.get('tm'), 0), esc(longevite_soutien(D, R)), longevite)
-    potentiel = croissance + '<div id="longevite">%s</div>' % duree
+    potentiel = (visite_details('Trajectoire des bénéfices et durée visible', croissance + '<div id="longevite">%s</div>' % duree)
+                 + visite_details('Le loyer · cash produit et dividendes', visite_loyer_html(D, R, data) + cash_action_html(R), 'loyer')
+                 + visite_details('Le quartier · marché, avenir et IA', bloc('ep1', 'vent') + monde_html(R), 'quartier'))
     # Les branches financières particulières gardent leurs stations et identifiants propres.
     particuliers = [s for s in stations if s['cle'] not in ('qualite', 'croissance', 'longevite', 'prix')]
-    prix_detail = prix + ''.join(chapitre_rail(D, i + 1, s) for i, s in enumerate(particuliers))
+    prix_detail = (prix + ''.join(chapitre_rail(D, i + 1, s) for i, s in enumerate(particuliers))
+                   + visite_details('Rendement et confiance', visite_boussole_html(D, R, data))
+                   + visite_details('Sensibilité et chiffres décisifs', synthese_decisive_html(D, R)))
     if voie not in ('A', 'B', 'pari', 'actif') and not R.get('exclusion') and not R.get('assurance_or'):
         prix_detail += '<p class="sub">Lecture long terme pour mémoire ; les portes d’achat restent celles de la conclusion.</p>'
     # Les profils sans valorisation conservent leur arrêt explicite en tête du prix.
@@ -10274,20 +10736,33 @@ def rendu_visite(D, R, BK, stations, voie, prix, croissance, longevite, gouverna
         prix_detail = '<p>⛔ Hors périmètre : aucun prix d’achat publié.</p>'
     elif R.get('assurance_or'):
         prix_detail = '<p>Actif de protection sans flux opérationnel : la valorisation d’un business ne s’applique pas.</p>'
-    fin = (visite_offre_html(D, R) + controles_decision + bloc('plan') + partition_html(D, R)
-           + tactique + bloc('nico') + annexe)
-    if 'id="ligne-tri"' not in fin:
-        fin = fin.replace('<h2>Ligne pour l\'outil de tri</h2>', '<h2 id="ligne-tri">Ligne pour l\'outil de tri</h2>', 1)
+    plan = (terminus_html(D, R) + visite_details('Conditions avant l’achat et taille de position',
+                                                controles_decision + bloc('plan') + reperes_liquidite_html(D))
+            + arbitrage_place_html(R) + visite_details('Place dans la Partition', partition_html(D, R))
+            + visite_details('Voie B · opportunité tactique', tactique))
+    tri = bloc('nico').replace('<h2>Ligne pour l\'outil de tri</h2>', '<h2 id="ligne-tri">Ligne pour l\'outil de tri</h2>', 1)
+    mm = _sur(mister_market_html, D, R)  # V27.4 : lecture seule ; vide pour une exclusion ou l'ETF or
+    if mm:
+        mm = '<p class="sub">Ce qu’il me demande aujourd’hui est-il meilleur ou pire que d’habitude ?</p>' + mm
+    pages = (
+        ('conclusion', '🧭 Décision', decision + flags_html(R)),
+        ('fiche-bien', '🏠 Fiche du bien', visite_chapitre('fiche-bien', '🏠 La fiche du bien', fiche)),
+        ('inspection', '🔎 Résultats', visite_chapitre('inspection', '🔎 La dernière inspection', inspection)),
+        ('qualite', '🧱 État des lieux', visite_chapitre('qualite', '🧱 L’état des lieux', etat)),
+        ('croissance', '📈 Potentiel et loyer', visite_chapitre('croissance', '📈 Le potentiel et le loyer', potentiel)),
+        ('mister-market', '🎩 Mister Market', visite_chapitre('mister-market', '🎩 L’offre de Mister Market', mm)),
+        ('prix', '🏷️ Prix et scénarios', visite_chapitre('prix', '🏷️ Le prix et les scénarios', prix_detail)),
+        ('decision', '🔑 Plan et portefeuille', '<section class="vis-plan">' + plan + '</section>'),
+        ('annexes', '📎 Annexes et ligne TRI', visite_chapitre('annexes', '📎 Annexes et ligne TRI', tri + annexe)),
+    )
+    sommaire = ('<nav class="vis-sommaire" id="sommaire" aria-labelledby="vis-sommaire-titre">'
+                '<h2 id="vis-sommaire-titre">Plan de la visite</h2><ul>%s</ul></nav>') % ''.join(
+                    '<li><a href="#%s">%s</a></li>' % (cle, titre)
+                    for cle, titre, contenu in pages if contenu and (cle != 'conclusion' or decision))
     script = bloc('script').replace('</div></body></html>', '<script>%s</script></div></body></html>' % JS_VISITE)
-    return (ouverture + nav
-            + visite_chapitre('loyer', 1, '💶 Le loyer', 'Pour 100 investis, combien de cash ce business produit-il chaque année ?', visite_loyer_html(D, R, data))
-            + visite_chapitre('quartier', 2, '🏘️ Le quartier', 'Le besoin et le marché vont-ils durer ?', quartier)
-            + visite_chapitre('immeuble', 3, '🏢 L’immeuble et son gestionnaire', 'Quelle activité j’achète, et qui la gère ?', immeuble)
-            + visite_chapitre('qualite', 4, '🛋️ L’état des lieux, pièce par pièce', 'Que montrent les six piliers de qualité ?', pieces)
-            + visite_chapitre('detecteurs', 5, '🚨 Les détecteurs et les travaux', 'Qu’est-ce qui peut abîmer le business ou exiger du cash ?', risques)
-            + visite_chapitre('croissance', 6, '📈 Le potentiel', 'Comment et combien de temps le cash peut-il grandir ?', potentiel)
-            + visite_chapitre('prix', 7, '🏷️ Le prix', 'Quel prix permet le rendement exigé, selon les hypothèses du moteur ?', prix_detail)
-            + fin + script)
+    return (bloc('tete') + sommaire + '<main class="vis-dossier">' + visite_annonce_html(D, R, data)
+            + ''.join(contenu for _, _, contenu in pages)
+            + '<p class="vis-retour"><a href="#sommaire">↑ Retour au plan de la visite</a></p></main>' + script)
 
 
 CSS_VISITE = r'''
@@ -10295,26 +10770,38 @@ CSS_VISITE = r'''
 .vis-annonce{display:grid;grid-template-columns:1.35fr 1fr;gap:26px;align-items:center;text-align:left;border-left:4px solid var(--cy)}
 .vis-annonce .dossier-entete{margin:0;padding:0;text-align:left}.vis-annonce h1{font-size:clamp(26px,4vw,38px)}
 .vis-kicker{font:700 13px ui-monospace,monospace;letter-spacing:.1em;color:var(--cy)}
-.vis-sous-titre{font-size:17px;color:var(--txt2)}.vis-ancrages,.vis-parcours{display:flex;flex-wrap:wrap;gap:9px;justify-content:center}
 .vis-reperes{display:flex;flex-wrap:wrap;gap:10px;font-size:14px}.vis-reperes span{padding:8px 10px;border:1px solid var(--bord);border-radius:10px}
-.vis-accroche{border:1px solid #155e75;border-radius:14px;background:#03222a;padding:14px 18px;margin:15px 0}.vis-accroche span,.vis-accroche small{display:block;font-size:13px;color:var(--txt2)}.vis-accroche strong{display:block;color:var(--cy);font:700 42px ui-monospace,monospace;line-height:1.25;margin:5px 0}
-.vis-ancrages{justify-content:flex-start}.vis-ancrages a,.vis-parcours a{border:1px solid var(--bord);border-radius:24px;padding:7px 12px;color:var(--cy);font-size:14px;text-decoration:none}
-.vis-parcours{margin:25px 0}.vis-certificat{text-align:left;min-width:0}.vis-certificat p{font-size:15px}.vis-peb{padding-right:18px;max-width:300px}
+.vis-profil{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:14px 0;padding:10px 12px;border:1px solid #296173;border-radius:10px;background:#09232b;color:var(--cy);font-size:15px}
+.vis-profil span{color:var(--txt2);font-size:14px}.vis-profil:hover span{color:var(--txt)}
+.vis-sommaire{margin:20px 0 24px;padding:12px 18px;border:1px solid var(--bord);border-radius:12px;text-align:left}
+.vis-sommaire h2{margin:0 0 8px;font-size:16px;color:var(--txt)}.vis-sommaire ul{display:flex;flex-wrap:wrap;gap:5px;list-style:none;margin:0;padding:0}
+.vis-sommaire li{margin:0}.vis-sommaire a{display:flex;align-items:center;min-height:36px;padding:4px 8px;border-radius:7px;color:var(--cy);font-size:15px;text-decoration:none}
+.vis-sommaire a:hover{background:#10272e}.vis-sommaire a:focus-visible,.vis-profil:focus-visible,.vis-details>summary:focus-visible{outline:2px solid var(--cy);outline-offset:2px}
+.vis-certificat{text-align:left;min-width:0}.vis-certificat p{font-size:15px}.vis-peb{padding-right:18px;max-width:300px}
 .vis-peb-ligne{position:relative;display:flex;gap:10px;align-items:center;height:27px;margin:3px 0;padding:0 9px;background:var(--peb);color:#07120d;border-radius:0 14px 14px 0;font:700 13px ui-monospace,monospace}
 .vis-peb-ligne strong{position:absolute;right:-23px;color:#fff}.vis-peb-selection{outline:2px solid #fff;outline-offset:1px}
 .vis-batiment{display:block;width:190px;height:95px;margin:0 auto 8px}
-.vis-num{display:grid;place-items:center;width:38px;height:38px;border:1px solid var(--sous-titre);border-radius:50%;margin:0 auto 8px;color:var(--sous-titre)}
-.vis-station>h2{font-size:27px;color:var(--sous-titre);margin:7px 0}.vis-question{color:var(--cy);font-size:19px;margin:5px auto 20px}
+.vis-station{text-align:left}.vis-station>h2{font-size:clamp(21px,3vw,27px);color:var(--sous-titre);margin:0 0 16px}
+.vis-dossier [id]{scroll-margin-top:16px}.vis-dossier :target{outline:2px solid var(--cy);outline-offset:3px}
 .vis-contenu{text-align:left}.vis-contenu p{max-width:none}.vis-contenu .c{margin:16px 0}.vis-contenu h3{line-height:1.35}
+.vis-fiche-grille{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;margin-bottom:14px}
+.vis-fiche-carte{min-width:0;padding:14px;border:1px solid var(--bord);border-radius:12px;background:var(--carte);overflow-wrap:anywhere}
+.vis-fiche-carte h3{margin:0 0 6px;color:var(--txt2);font-size:14px}.vis-fiche-carte>strong{font-size:20px;color:var(--txt)}.vis-fiche-carte p{margin:8px 0;font-size:15px}
+.vis-cycle{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;list-style:none;padding:0;margin:10px 0}
+.vis-cycle li{display:grid;place-items:center;padding:5px 4px;border:1px solid var(--bord);border-radius:6px;text-align:center;color:var(--txt2);font-size:12px;line-height:1.25}
+.vis-cycle li[aria-current="step"]{color:var(--cy);border-color:var(--cy);background:#06242c;font-weight:700}
 .vis-prix-choix{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:18px 0}.vis-prix-bouton{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;background:#101820;border:1px solid var(--bord);color:var(--txt);border-radius:24px;cursor:pointer}
 .vis-prix-bouton.on{border-color:var(--cy);color:var(--cy)}.vis-prix-bouton:disabled{opacity:.45;cursor:default}.vis-prix-bouton:focus-visible{outline:2px solid var(--cy);outline-offset:3px}
 .vis-graph-scroll{overflow-x:auto}.vis-graph-scroll svg{display:block;min-width:680px;width:100%;height:auto;max-height:440px}.vis-legende{font-size:14px;color:var(--txt2);text-align:center}.vis-message{border-left:3px solid var(--cy);padding:12px 16px;background:#062027;font-size:16px}
 .vis-pieces{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.vis-piece{border:1px solid var(--bord);border-radius:12px;padding:18px;min-width:0}
 .vis-piece h3{font-size:18px}.vis-piece strong{font-size:24px;color:var(--cy)}.vis-piece p,.vis-piece li{font-size:15px}.vis-piece details{font-size:14px}
-.vis-risque{padding:16px 20px;border:1px solid #8b5a35;border-radius:12px;text-align:left;background:#241b13;margin:18px 0}.vis-risque p{margin:8px 0}
-.vis-inspection>h3{color:var(--cy)}.vis-offre{padding:18px;border:1px solid var(--cy);border-radius:14px;background:#062027}.vis-offre h3{color:var(--cy);font-size:23px}
+.vis-risque{padding:10px 12px;border-left:2px solid #d29664;text-align:left;background:#241b13;font-size:15px}.vis-risque a{color:inherit}
+.vis-details{border:1px solid var(--bord);border-radius:9px;margin:8px 0;text-align:left}
+.vis-details>summary{padding:9px 12px;color:var(--cy);font-weight:650;font-size:16px;cursor:pointer}
+.vis-details[open]>summary{border-bottom:1px solid var(--bord)}.vis-details>div{padding:4px clamp(8px,2vw,18px) 14px;overflow-wrap:anywhere}
+.vis-plan{margin:24px 0}.vis-retour a{color:var(--cy);font-size:15px}
 .vis-station .rail-chap{margin:20px 0}.vis-contenu details,.vis-contenu ul,.vis-contenu dl{text-align:left}
-@media(max-width:760px){.vis-annonce{grid-template-columns:1fr}.vis-pieces{grid-template-columns:1fr}.vis-annonce,.vis-station{padding:18px}.vis-parcours a{font-size:13px}.vis-certificat{max-width:340px;width:100%;margin:auto}}
+@media(max-width:760px){.vis-annonce{grid-template-columns:1fr}.vis-pieces{grid-template-columns:1fr}.vis-annonce,.vis-station{padding:15px}.vis-sommaire{padding:10px}.vis-sommaire a{font-size:14px}.vis-certificat{max-width:340px;width:100%;margin:auto}}
 .vis-tuiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:15px 0}
 .vis-tuile{border:1px solid #155e75;border-radius:14px;background:#03222a;padding:12px 14px;min-width:0}
 .vis-tuile span,.vis-tuile small{display:block;font-size:13px;color:var(--txt2);line-height:1.35}
@@ -10389,8 +10876,62 @@ def lire_dossier(src):
     return json.loads(brut)
 
 
+def verifier_cotation_bpa(D):
+    """Contrôles avant les calculs. Aucune conversion d'ADR ou de devise implicite."""
+    meta, valo = D.get('meta') or {}, D.get('valo') or {}
+    ref = meta.get('reference_cotation')
+    cours = vv(meta.get('cours'))
+    if ref is not None:
+        if not isinstance(ref, dict):
+            raise ValueError('Référence de cotation mal formée.')
+        ref_date, date_cours = _date_complete(ref.get('date')), _date_complete(meta.get('date_cours'))
+        ref_cours = ref.get('cours')
+        if (not num(ref_cours) or ref_cours <= 0 or not ref_date or not date_cours
+                or ref_date > date_cours or not ref.get('source') or not ref.get('devise')
+                or ref.get('devise') != meta.get('devise') or not ref.get('ticker') or ref.get('ticker') != meta.get('ticker')):
+            raise ValueError('Contrôler le titre, la devise, la date et la source du cours de référence.')
+        if num(cours) and cours > 0 and (date_cours-ref_date).days <= 7 and max(ref_cours/cours,cours/ref_cours) >= 4:
+            raise ValueError('Calcul suspendu : écart de cours d’un facteur ≥ 4 avec la cotation de référence. Vérifier unité, split et ratio ADR.')
+    if (ref is None or (date_cours-ref_date).days>7) and num(cours) and cours > 0 and G(D,'mister_market.metrique') == 'PER':
+        per = vv(G(D,'mister_market.multiple_actuel'))
+        bpa = vv(valo.get('base_publiee'))
+        low,high = (vv(G(D,'momentum.'+k)) for k in ('plus_bas_52s','plus_haut_52s'))
+        if all(num(x) and x>0 for x in (per,bpa,low,high)) and low<=high:
+            implied = per*bpa
+            if (cours<low/2 and cours<=implied/4) or (cours>high*2 and cours>=implied*4):
+                raise ValueError('Calcul suspendu : le cours contredit le PER publié et la fourchette 52 semaines. Vérifier unité, split et cotation.')
+    if str(meta.get('type_cotation') or '').upper() == 'ADR':
+        ratio = meta.get('actions_par_adr')
+        if not num(ratio) or ratio<=0 or valo.get('unite_par_action')!='ADR' or valo.get('devise_par_action')!=meta.get('devise'):
+            raise ValueError('Calcul suspendu : documenter les actions par ADR et fournir BPA et dividendes par ADR dans la devise cotée.')
+    if ref is None and (valo.get('per_au_cours_reference') is True or G(D,'mister_market.per_au_cours_reference') is True):
+        raise ValueError('Le PER revalorisé requiert une référence de cotation datée.')
+    first = _date_complete(valo.get('premier_exercice'))
+    if not first or G(D,'carnet.bpa_comparable') is not True or not _mm_bpa_base(D)[2]:
+        return
+    values = []
+    annual = vv(valo.get('base_publiee'))
+    if num(annual):
+        values.append(annual)
+    hist = G(D,'carnet.hist') or {}
+    if isinstance(hist,dict):
+        years, eps = hist.get('years'), hist.get('eps')
+        if isinstance(years,list) and isinstance(eps,list) and len(years)==len(eps):
+            values.extend(v for y,v in zip(years,eps) if y==first.year-1 and num(v))
+    table = G(D,'croissance.tableau') or {}
+    if isinstance(table,dict) and isinstance(table.get('annees'),list):
+        annual_labels = {str(first.year-1),'FY'+str(first.year-1),'FY'+str(first.year-1)[-2:]}
+        series = _ligne(_lignes_valides(table),'BPA','EPS')
+        if isinstance(series,list):
+            values.extend(v for y,v in zip(table['annees'],series) if str(y).upper().strip() in annual_labels and num(v))
+    if values and max(values)-min(values)>max(.011,.01*max(map(abs,values))):
+        raise ValueError('Calcul suspendu : BPA publié divergent pour le même exercice. Vérifier période, dilution, devise et unité du titre.')
+
+
 def traiter_dossier(D, src, pf_chemin=None):
     exclusion = exclusion_hors_perimetre(D)
+    if not exclusion and not _est_etf_or(D):
+        verifier_cotation_bpa(D)
     assurance_or = not exclusion and _est_etf_or(D)
     sans_valorisation = bool(exclusion or assurance_or)
     if exclusion:
@@ -10515,6 +11056,7 @@ def traiter_dossier(D, src, pf_chemin=None):
             R['action'].update(act='DOCUMENTER LA RENTE', lvl=4, pourquoi=' · '.join(R['socle_dividende']['motifs']), ordre='Vérifier la couverture avant toute entrée.')
         R['sensibilite_plafond'] = G(R, 'actifs.sensibilites') or sensibilite_plafond(D, R)
     _sur(calc_angles_morts, D, R)
+    _sur(calc_mister_market, D, R)  # V27.4 : lecture seule, après le rendement et le taux exigé
     _sur(calc_partition, D, R, PF)  # V26.5.1 : bloc de la Partition et place dans le portefeuille (lecture seule, R3)
     if not sans_valorisation:
         calc_cash_action(D, R)
@@ -10548,17 +11090,38 @@ def traiter_dossier(D, src, pf_chemin=None):
     return R
 
 
+def page_dossier(D, R, style, journal):
+    """Les deux lectures partagent les mêmes calculs et la même prévision."""
+    from conviction import prepare
+    from carnet_html import rendre
+    from journal_previsions import forecast, record
+    R['conviction_pilote'] = prepare(D, R, sys.modules[__name__])
+    try:
+        snapshot = forecast(D, R)
+    except ValueError as exc:
+        snapshot = None
+        R['journal_previsions'] = {'motif': str(exc)}
+    if snapshot:
+        R['journal_previsions'] = {'id': record(journal, snapshot)}
+    if style == 'historique' or R['conviction_pilote']['special']:
+        return rendu(D, R)
+    return rendre(D, R, style)
+
+
 def main():
-    if len(sys.argv) < 2:
-        print(__doc__); sys.exit(1)
-    argv = list(sys.argv)
-    pf_chemin = None
-    if '--pf' in argv:  # V24.1 : registre du portefeuille explicite
-        i = argv.index('--pf')
-        pf_chemin = argv[i + 1] if i + 1 < len(argv) else None
-        del argv[i:i + 2]
-    src = argv[1]
-    out_dir = argv[3] if len(argv) > 3 and argv[2] == '-o' else os.path.dirname(os.path.abspath(src))
+    import argparse
+    parser = argparse.ArgumentParser(description='NICO · dossier de conviction')
+    parser.add_argument('source')
+    parser.add_argument('-o', '--sortie')
+    parser.add_argument('--pf', help='registre de portefeuille')
+    parser.add_argument('--carnet', choices=('conviction','contre-examen','historique'))
+    parser.add_argument('--journal-previsions', help='journal SQLite partagé entre dossiers')
+    args = parser.parse_args()
+    src, pf_chemin, carnet_style = args.source, args.pf, args.carnet
+    if pf_chemin and not os.path.isfile(pf_chemin):
+        parser.error('Registre de portefeuille introuvable.')
+    out_dir = args.sortie or os.path.dirname(os.path.abspath(src))
+    os.makedirs(out_dir, exist_ok=True)
     base = os.path.splitext(os.path.basename(src))[0]
     if base.lower().startswith('dossier_'):
         base = base[len('dossier_'):]  # V22.8 : plus de prefixe Dossier_
@@ -10568,14 +11131,21 @@ def main():
         print(erreur)
         sys.exit(2)
     relance = src.lower().endswith(('.html', '.htm'))
-    R = traiter_dossier(D, src, pf_chemin)
+    try:
+        R = traiter_dossier(D, src, pf_chemin)
+    except ValueError as erreur:
+        parser.exit(2, str(erreur)+'\n')
     if relance:
         base += '_relance'
         with open(os.path.join(out_dir, base + '.json'), 'w', encoding='utf-8') as f:
             json.dump(_fini(D['_source']), f, ensure_ascii=False, indent=1, allow_nan=False)
+    if carnet_style:
+        base += '_' + carnet_style
+    journal = args.journal_previsions or os.path.join(out_dir, 'NICO_Previsions.sqlite3')
+    page = page_dossier(D, R, carnet_style or 'conviction', journal)
     hp = os.path.join(out_dir, base + '.html')
     with open(hp, 'w', encoding='utf-8') as f:
-        f.write(rendu(D, R))
+        f.write(page)
     with open(os.path.join(out_dir, base + '.calc.json'), 'w', encoding='utf-8') as f:
         json.dump(_fini({k: val for k, val in R.items() if k not in ('ctx', '_Bs')}), f, ensure_ascii=False, indent=1, default=str,
                   allow_nan=False)  # V26.7 : JSON strict
@@ -10584,8 +11154,11 @@ def main():
 
 
 if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] == 'revue':
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    if sys.argv[1:2] == ['journal']:
+        from journal_previsions import main as main_journal
+        main_journal(sys.argv[2:])
+    elif sys.argv[1:2] == ['revue']:
         from nico_revue import main_revue
         main_revue(sys.modules[__name__], sys.argv[2:])
     else:
