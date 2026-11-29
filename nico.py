@@ -24,10 +24,12 @@ TOB, TAX_PV = 0.0035, 0.10
 REGLAGES_FORMAT = 'reglages-1'          # V26.7 : clé des réglettes indépendante du numéro de version
 REGLAGES_ANCIENS = ('V26.6', 'V26.5.1', 'V26.5')  # clés des versions précédentes, relues si la nouvelle est vide
 POIDS_DEF = {'baissier': .25, 'central': .50, 'haussier': .25}
-VERSION = "V27.5.1"
-VERSION_DATE = "28/11/2026"
+VERSION = "V27.6.2"
+VERSION_DATE = "29/11/2026"
 DEVISES_SANS_DECIMALES = frozenset('BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split())
 # Journal des versions archive dans NICO_Historique_Versions.md (hors Projet, sur le PC de Nico).
+# V27.6 : rendu Atlas PC par défaut (atlas_html.py, atlas.css, atlas_fonts.css) pour toutes les branches ; ancien rendu via --carnet.
+#         Lecture seule : actifs sectoriels publient rdt_scenarios et rdt_prix ; prix, taux, tailles, verdict et ligne NICO inchangés.
 # V27.4 : chapitre « 🎩 Mister Market » (salle d'audience) — offre du jour jugée face à l'habitude et au business :
 #         multiple juste = médiane historique (PER, ou P/S si BPA de base ≤ 0) × juges quanti / quali / perspectives (±15 % chacun),
 #         président = rendement attendu au cours face au taux exigé ; score /100 en 5 crans (Arnaque → Très belle offre).
@@ -8967,6 +8969,9 @@ def calc_actifs_sectoriels(D, R, nom):
     P.update(vide=False, prix=prix, prix_rdt=prix_rdt, prix_stress=prix_stress, contrainte=contrainte,
              rdt_cours=rdt, cap=100 * stress / cours if num(cours) else None,
              cap_prix=100 * stress / prix if prix else None)
+    # V27.6 (lecture seule, rendu Atlas) : rendement net de chaque scénario au cours et rendement central au plafond
+    P['rdt_scenarios'] = {k: tri(flux_sectoriel(cours, sc[k])) for k in ('baissier', 'central', 'haussier')} if num(cours) else {}
+    P['rdt_prix'] = tri(flux_sectoriel(prix, central)) if prix else None
     validation = A.get('validation')
     if not (isinstance(validation, dict) and validation.get('validee') is True and source_valide(validation)):
         statut, lab = 'À DOCUMENTER', 'plafond indicatif · valider les hypothèses et le stress'
@@ -9275,7 +9280,7 @@ def calc_actifs(D, R):
                        duree_brute=duree_brute, duree_src=duree_src, sc=sc, prix_taux=prix_taux, prix_plancher=prix_plancher,
                        prix=prix, contrainte=contrainte, cap=cap, cap_prix=cap_prix, grille=G_, score=score, docs=len(docs),
                        statut=statut, statut_grille=statut, lvl=lvl, lab=lab, tx=tx, H=H, invalides=invalides,
-                       rdt_cours=sc['central'].get('rdt'), prix_publiable=statut in ('ACTIF OUVERT', 'ACTIF VALIDE — ATTENDRE LE PRIX'))
+                       rdt_cours=sc['central'].get('rdt'), rdt_prix=rdt_net(prix, vc), prix_publiable=statut in ('ACTIF OUVERT', 'ACTIF VALIDE — ATTENDRE LE PRIX'))
     if remontee:
         warn('Actif : le prix central (%s) dépasse le prix du jour (%s) : le central suppose une remontée du prix.' % (fr(central, 0), fr(pj, 0)))
     chk('Module Actifs (V26.7)', 'validé' if statut != 'À DOCUMENTER' else 'alerte',
@@ -11090,8 +11095,8 @@ def traiter_dossier(D, src, pf_chemin=None):
     return R
 
 
-def page_dossier(D, R, style, journal):
-    """Les deux lectures partagent les mêmes calculs et la même prévision."""
+def page_dossier(D, R, style, journal, src_dir=None):
+    """Toutes les lectures partagent les mêmes calculs et la même prévision. V27.6 : rendu Atlas par défaut."""
     from conviction import prepare
     from carnet_html import rendre
     from journal_previsions import forecast, record
@@ -11103,6 +11108,9 @@ def page_dossier(D, R, style, journal):
         R['journal_previsions'] = {'motif': str(exc)}
     if snapshot:
         R['journal_previsions'] = {'id': record(journal, snapshot)}
+    if style == 'atlas':
+        from atlas_html import rendre as rendre_atlas
+        return rendre_atlas(D, R, sys.modules[__name__], src_dir)
     if style == 'historique' or R['conviction_pilote']['special']:
         return rendu(D, R)
     return rendre(D, R, style)
@@ -11114,7 +11122,8 @@ def main():
     parser.add_argument('source')
     parser.add_argument('-o', '--sortie')
     parser.add_argument('--pf', help='registre de portefeuille')
-    parser.add_argument('--carnet', choices=('conviction','contre-examen','historique'))
+    parser.add_argument('--carnet', choices=('conviction','contre-examen','historique'),
+                        help='ancien rendu (V27.5) ; sans cette option, le dossier est rendu en Atlas')
     parser.add_argument('--journal-previsions', help='journal SQLite partagé entre dossiers')
     args = parser.parse_args()
     src, pf_chemin, carnet_style = args.source, args.pf, args.carnet
@@ -11142,7 +11151,7 @@ def main():
     if carnet_style:
         base += '_' + carnet_style
     journal = args.journal_previsions or os.path.join(out_dir, 'NICO_Previsions.sqlite3')
-    page = page_dossier(D, R, carnet_style or 'conviction', journal)
+    page = page_dossier(D, R, carnet_style or 'atlas', journal, os.path.dirname(os.path.abspath(src)))
     hp = os.path.join(out_dir, base + '.html')
     with open(hp, 'w', encoding='utf-8') as f:
         f.write(page)

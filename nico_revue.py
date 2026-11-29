@@ -670,7 +670,8 @@ def analyser_lot(nico, lot, racine, pf, sortie, donnees=None, prix_importes=None
                 (sortie / dossier_sortie).mkdir(exist_ok=True)
                 html_path = dossier_sortie / f'{i:03d}_{nom}.html'
                 json_path = html_path.with_suffix('.json')
-                rendu = nico.page_dossier(d, r, 'conviction', journal_previsions or sortie / 'NICO_Previsions.sqlite3')
+                reference_dir = (racine / ligne['fichier_reference']).resolve().parent
+                rendu = nico.page_dossier(d, r, 'atlas', journal_previsions or sortie / 'NICO_Previsions.sqlite3', reference_dir)
                 ecrire_atomique(sortie / json_path, encoder(nico, d['_source']))
                 ecrire_atomique(sortie / html_path, rendu)
                 ligne.update(dossier_html=html_path.as_posix(), dossier_json=json_path.as_posix())
