@@ -200,24 +200,7 @@ def scenarios_voie_a(L):
 
 
 def anr_sectoriel(L):
-    """ANR par action d'aujourd'hui, avant décote de holding, depuis les données du stress actuel du moteur."""
-    P = L.R.get('actifs') or {}
-    s = (P.get('sc_sectoriels') or {}).get('stress_actuel')
-    actions = L.vv(L.G(L.D, 'actif.sectoriel.actions_diluees_m'))
-    if not (s and L.num(actions) and actions > 0):
-        return None
-    d = s.get('donnees') or {}
-    t = P.get('type')
-    dette, senior = s.get('dette_nette_m') or 0, s.get('autres_passifs_m') or 0
-    if t == 'HOLDING' and L.num(d.get('participations_m')):
-        brut = d['participations_m']
-    elif t == 'FONCIÈRE' and L.num(d.get('loyers_nets_m')) and L.num(d.get('taux_capitalisation_pct')) and d['taux_capitalisation_pct'] > 0:
-        brut = d['loyers_nets_m'] / (d['taux_capitalisation_pct'] / 100)
-    elif t == 'ARMATEUR' and L.num(d.get('flotte_m')):
-        brut = d['flotte_m'] + (d.get('autres_actifs_m') or 0)
-    else:
-        return None
-    return max(0.0, brut - dette - senior) / actions
+    return L.E.anr_sectoriel(L.D, L.R)
 
 
 # ------------------------------------------------------------------ petits graphiques SVG
@@ -514,7 +497,7 @@ def ratios_quanti(b, L, deja):
             continue
         vus.add(cle)
         res.append((lab, val, note))
-    return res[:6]
+    return res
 
 
 def bloc_resultats(L):
@@ -544,13 +527,117 @@ def bloc_resultats(L):
     return '<h3>%s</h3><div class="pastilles">%s</div>%s' % (tete, ''.join(cards), pied)
 
 
-def bloc_qualite(b, L):
+def alias_chiffres_cles(R):
+    labels = [item['label'] for item in R.get('chiffres_cles', [])]
+    aliases = {'ROIC − WACC': ('ROIC',), 'ROE − coût des fonds propres': ('ROE',)}
+    return [*labels, *(alias for label in labels for alias in aliases.get(label, ()))]
+
+
+def bloc_chiffres_cles(L):
+    tuiles = []
+    for item in L.R.get('chiffres_cles', []):
+        niveau = item['niveau']
+        valeur = item.get('texte') or ('%s %s' % (L.fr(item['valeur'], 1, item['unite'] == 'pts'), item['unite'])
+                                       if L.num(item['valeur']) else 'n.d.')
+        revision = item.get('revision')
+        ligne = item.get('ligne') or ''
+        revision_detail = ''
+        if item['id'] == 'croissance':
+            if revision:
+                variation = L.fr(item['revision_pct'], 1, True) + ' %'
+                ligne = '%s Rév. BPA %s' % (revision, variation)
+                revision_detail = 'Révisions BPA 3 mois : ' + variation
+            else:
+                revision_detail = 'Révisions BPA 3 mois : n.d.'
+        note = item['note']
+        mots = note.split()
+        note_visible = ' '.join(mots[:8]) + '…' if len(mots) > 8 else note
+        infobulle = '\n'.join(filter(None, (note, ligne, item.get('detail'), revision_detail, item['source'])))
+        sous = '<small class="v277-ligne">%s</small>' % L.esc(ligne) if ligne else ''
+        tuiles.append(
+            '<div class="v277-tuile" data-chiffre="%s" data-niveau="%s" title="%s">'
+            '<span class="v277-theme"><i aria-label="%s"></i>%s</span><span class="v277-label">%s</span>'
+            '<strong>%s</strong><small class="v277-note">%s</small>%s</div>' % (
+                L.esc(item['id']), L.esc(niveau), L.esc(infobulle), L.esc(niveau), L.esc(item['theme']),
+                L.esc(item['label']), L.esc(valeur), L.esc(note_visible), sous))
+    return '<section class="v277-chiffres"><h3>🔢 Les 5 chiffres clés</h3><div class="v277-grille">%s</div></section>' % ''.join(tuiles)
+
+
+def bloc_rachat(L):
+    r = L.R.get('rachat') or {}
+    titre = '<h3>🏦 Offre de rachat théorique</h3>'
+    mention = '<small>Repère de lecture : ne modifie ni le prix d’achat, ni le capital préservé.</small>'
+    if r.get('statut') != 'ok':
+        motif = r.get('motif') or 'données non renseignées'
+        statut = 'n.a.' if motif in ('hors valorisation opérationnelle', 'secteur financier, branche Pari ou Actifs') else 'n.d.'
+        return '<section class="v277-rachat" aria-label="Offre de rachat théorique">%s<p>%s · %s</p>%s</section>' % (
+            titre, statut, L.esc(motif), mention)
+    repere = [('pire', 'Prix au pire', r.get('prix_au_pire')), ('offre', 'Offre théorique', r['offre_action']),
+              ('cours', 'Cours', r.get('cours'))]
+    valeurs = [v for _, _, v in repere if L.num(v)]
+    lo, hi = min(valeurs), max(valeurs)
+    pas = hi - lo
+    points = ''.join('<i class="v277-point %s" style="left:%.2f%%" title="%s"></i>' % (
+        classe, 50.0 if pas == 0 else 7 + 86 * (v - lo) / pas, L.esc(label)) for classe, label, v in repere if L.num(v))
+    legende = ''.join('<span class="%s">%s <b>%s</b></span>' % (classe, L.esc(label), L.montant(v)) for classe, label, v in repere)
+    acheteur = r['acheteur']
+    badge = {'vert': 'Plausible', 'jaune': 'Incertain', 'rouge': 'Peu probable'}
+    lecture = '<p class="v277-lecture">%s</p>' % L.esc(r['lecture']) if r.get('lecture') else ''
+    ecart = ' · %s face au cours' % L.pct(r['ecart_cours_pct'], 1, True) if L.num(r.get('ecart_cours_pct')) else ''
+    return (
+        '<section class="v277-rachat" aria-label="Offre de rachat théorique">%s'
+        '<p class="v277-offre"><b>%s</b><span>%s</span></p>'
+        '<div class="v277-reglette" aria-hidden="true">%s</div><div class="v277-reperes">%s</div>%s'
+        '<p class="v277-acheteur" data-niveau="%s"><i></i><b>Acheteur %s</b> · %s</p>'
+        '<p class="v277-hypotheses">Levier maximal %s× EBITDA · mise %s %% · TRI %s/an · %s ans · '
+        'sortie au multiple d’entrée · bénéfices du baissier · %s.</p>%s</section>' % (
+            titre, L.montant(r['offre_action']), ecart, points, legende, lecture, L.esc(acheteur['niveau']),
+            badge[acheteur['niveau']].lower(), L.esc(' · '.join(acheteur['motifs'])), L.fr(r['levier'], 1),
+            L.fr(r['mise_pct'], 1), L.pct(r['tri'], 1), L.E.RACHAT_HORIZON,
+            'FCF après SBC' if r.get('sbc_documentee') else 'FCF brut · SBC non documentée', mention))
+
+
+CSS_V277 = """
+.v277-chiffres { margin: 12px 0 16px; }
+.v277-grille { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); grid-auto-rows:1fr; align-items:stretch; gap:.45rem; }
+.v277-tuile { min-width:0; padding:.55rem .5rem; background:var(--theme-fond); border:1px solid var(--line); border-top:3px solid var(--signal-v277,#59656b); border-radius:10px; }
+.v277-theme, .v277-label, .v277-note, .v277-ligne { display:block; }
+.v277-theme { color:var(--theme-accent); font-weight:700; font-size:.72rem; }
+.v277-label { font-weight:650; font-size:.74rem; line-height:1.25; margin:.35rem 0; overflow-wrap:anywhere; }
+.v277-tuile strong { display:block; color:var(--signal-v277,#59656b); font-size:1rem; line-height:1.25; overflow-wrap:anywhere; }
+.v277-note,.v277-ligne { font-size:.68rem; color:var(--dim); line-height:1.3; margin-top:.3rem; }
+.v277-ligne { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.v277-tuile i,.v277-acheteur i { display:inline-block; width:.52rem; height:.52rem; border-radius:50%; background:var(--signal-v277,#59656b); margin-right:.32rem; }
+[data-niveau="vert"] { --signal-v277:#216c45; }
+[data-niveau="jaune"] { --signal-v277:#85530c; }
+[data-niveau="rouge"] { --signal-v277:#a43232; }
+.v277-rachat { margin:12px 0; padding:13px 14px; border:1px solid var(--line); border-radius:11px; background:var(--theme-fond); }
+.v277-rachat h3 { margin-top:0; }
+.v277-rachat p { font-size:12px; }
+.v277-rachat > small,.v277-hypotheses { display:block; color:var(--dim); margin-top:.45rem; font-size:.68rem; }
+.v277-offre { display:flex; flex-wrap:wrap; gap:.3rem; align-items:baseline; }
+.v277-offre b { font-size:1.42rem; color:var(--theme-accent); }
+.v277-reglette { position:relative; height:.28rem; border-radius:1rem; background:var(--line); margin:.7rem 0; }
+.v277-point { position:absolute; top:-.23rem; width:.68rem; height:.68rem; transform:translateX(-50%); border:1px solid white; border-radius:50%; background:#59616b; }
+.v277-point.offre { background:var(--theme-accent); z-index:1; }
+.v277-point.pire { background:#b14949; }
+.v277-reperes { display:flex; flex-wrap:wrap; gap:.3rem .75rem; font-size:10px; color:var(--dim); margin-bottom:.35rem; }
+.v277-reperes .offre { color:var(--theme-accent); }
+.v277-lecture,.v277-acheteur { margin-top:.5rem; }
+@media (max-width:1150px) { .v277-grille { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media (max-width:500px) { .v277-grille { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+"""
+
+
+def bloc_qualite(b, L, noms_bandeau):
     R, G = L.R, L.G
     q = R.get('q') or {}
     pil = q.get('pil') or {}
     faible = min(((v.get('pct'), v.get('lab')) for v in pil.values() if L.num(v.get('pct'))), default=None)
     intro = ('<b>Qualité %s</b>%s' % (L.pct(q.get('Q'), 0), (' · point faible : %s (%s)' % (L.esc(faible[1]).lower(), L.pct(faible[0], 0))) if faible else '')) if L.num(q.get('Q')) else 'Note de qualité non calculée.'
-    rows = ratios_lynch(b, L)
+    noms = {v.casefold() for v in noms_bandeau}
+    rows = [r for r in ratios_lynch(b, L) if r[0].casefold() not in noms
+            and not (r[0].endswith(' médian') and r[0].removesuffix(' médian').casefold() in noms)]
     html = ''.join('<div class="ratio"><span>%s<small>%s</small></span><strong%s>%s</strong></div>' % (
         L.esc(l), L.esc(n), ' class="na"' if v == 'n.d.' else '', v) for l, v, n in rows)
     vig = ''
@@ -560,7 +647,7 @@ def bloc_qualite(b, L):
             break
     cat = LYNCH.get(G(L.D, 'lecture.lynch.categorie'), 'catégorie non classée')
     return ('<article class="card quality" id="qualite"><h2>Qualité</h2><p class="intro">%s</p>'
-            '<p class="kpi-tag">Trois ratios pour une société « %s »%s</p><div class="ratio-list">%s</div>%s</article>' % (
+            '<p class="kpi-tag">En plus, pour une société « %s »%s</p><div class="ratio-list">%s</div>%s</article>' % (
                 intro, L.esc(cat.lower()), ' · branche pari' if b == 'pari' else ' · branche Actifs' if b == 'actifs' else '', html, vig)), [r[0] for r in rows]
 
 
@@ -606,8 +693,8 @@ def bloc_croissance(b, L):
 def bloc_quanti(b, L, deja):
     rows = ratios_quanti(b, L, deja)
     body = ''.join('<tr><td>%s<small>%s</small></td><td%s>%s</td></tr>' % (L.esc(l), L.esc(n), ' class="na"' if v == 'n.d.' else '', v) for l, v, n in rows)
-    return ('<article class="card quant"><h2>Ratios quantitatifs</h2><p class="intro">Dernier exercice clos · sans doublon avec les ratios Lynch</p>'
-            '<table><tbody>%s</tbody></table></article>' % body)
+    return ('<article class="card quant"><h2>Ratios quantitatifs</h2>%s<p class="intro">Dernier exercice clos · sans doublon avec les ratios Lynch</p>'
+            '<table><tbody>%s</tbody></table></article>' % (bloc_chiffres_cles(L), body))
 
 
 def bloc_bpa_cash(L):
@@ -803,9 +890,9 @@ def bloc_prix(b, L, va):
             L.sim_html = L.E.ajustement_prix_html(donnees)
     sim = ''
     return ('<article class="card scen-card" id="prix"><div class="price-head"><h2>Prix &amp; scénarios</h2><small>%s</small></div>'
-            '<div class="pricegrid">%s<div class="market"><h3>Ce que le cours exige</h3>%s</div></div>%s%s%s%s%s</article>') % (
+            '<div class="pricegrid"><div>%s%s</div><div class="market"><h3>Ce que le cours exige</h3>%s</div></div>%s%s%s%s%s</article>') % (
         'sortie à quatre ans' if b == 'A' else 'sortie à cinq ans' if b in ('pari', 'actifs') else '',
-        jauge_mm(L), exige or '<p class="na">Lecture indisponible.</p>', table, methode, np_box, cap, sim)
+        jauge_mm(L), bloc_rachat(L), exige or '<p class="na">Lecture indisponible.</p>', table, methode, np_box, cap, sim)
 
 
 def deux_kpi(L):
@@ -944,20 +1031,21 @@ def rendre(D, R, E, src_dir=None):
     palette = '--theme-hero:%s;--theme-accent:%s;--theme-fond:%s' % (encre, accent, fond)
     va = scenarios_voie_a(L) if b == 'A' else None
     meta = D.get('meta') or {}
-    q_html, lynch_labels = bloc_qualite(b, L)
+    noms_bandeau = alias_chiffres_cles(R)
+    q_html, lynch_labels = bloc_qualite(b, L, noms_bandeau)
     prix_html = bloc_prix(b, L, va)  # prépare aussi le simulateur
     nav = ''.join('<a href="#%s">%s</a>' % (k, t) for k, t in (('qualite', 'Qualité'), ('croissance', 'Croissance'), ('perle', 'Rendement × confiance'),
                                                              ('prix', 'Prix'), ('decision', 'Décision'), ('conclusion', 'Conclusion'), ('ligne-tri', 'Ligne TRI')))
     corps = (bandeau(b, L, image, origine, theme) + tuiles(b, L) + '<nav class="nav">%s</nav>' % nav +
              '<div class="columns">%s%s</div>' % (q_html, bloc_croissance(b, L)) +
-             '<div class="columns quant-band">%s%s</div>' % (bloc_quanti(b, L, lynch_labels), bloc_bpa_cash(L)) +
+             '<div class="columns quant-band">%s%s</div>' % (bloc_quanti(b, L, lynch_labels + noms_bandeau), bloc_bpa_cash(L)) +
              '<div class="evidence" id="perle">%s%s</div>' % (bloc_perle(b, L, va), bloc_confirment(b, L)) +
              '<div class="lower">%s%s</div>' % (prix_html, bloc_decision(b, L)) +
              (('<section class="card wide sim-card" id="ajuster">%s</section>' % L.sim_html) if L.sim else '') +
              '<div class="evidence">%s%s%s</div>' % (bloc_points(L), bloc_conclusion(b, L), bloc_tri(L)) + bloc_sources(L))
     here = Path(__file__).with_name
     css = here('atlas_fonts.css').read_text(encoding='utf-8') if here('atlas_fonts.css').is_file() else ''
-    css += here('atlas.css').read_text(encoding='utf-8') + E.CSS_AJUSTEMENT_PRIX
+    css += here('atlas.css').read_text(encoding='utf-8') + E.CSS_AJUSTEMENT_PRIX + CSS_V277
     source = json.dumps(E._fini(D.get('_source') or {}), ensure_ascii=False, allow_nan=False).replace('</', '<\\/')
     scripts = '<script type="application/json" id="nico-source" data-version="%s">%s</script>' % (E.VERSION, source)
     if L.sim:
