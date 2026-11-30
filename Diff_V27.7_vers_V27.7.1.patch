@@ -1,0 +1,209 @@
+--- a/nico.py
++++ b/nico.py
+@@ -29,7 +29,7 @@
+ REGLAGES_FORMAT = 'reglages-1'          # V26.7 : clé des réglettes indépendante du numéro de version
+ REGLAGES_ANCIENS = ('V26.6', 'V26.5.1', 'V26.5')  # clés des versions précédentes, relues si la nouvelle est vide
+ POIDS_DEF = {'baissier': .25, 'central': .50, 'haussier': .25}
+-VERSION = "V27.7"
++VERSION = "V27.7.1"
+ VERSION_DATE = "29/11/2026"
+ DEVISES_SANS_DECIMALES = frozenset('BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split())
+ # Journal des versions archive dans NICO_Historique_Versions.md (hors Projet, sur le PC de Nico).
+@@ -10999,9 +10999,11 @@
+                 fcf = stx.median(v for _, v in trois) * actions * fx
+                 origine_fcf = 'médiane des trois FCF/action clos · %s · FX cotation' % origine_actions
+     sbc = valeur('sbc_meur')
++    sbc = sbc if num(sbc) and sbc >= 0 else None
++    fcf_apres_sbc = fcf - (sbc if sbc is not None else 0) if num(fcf) else None
+     return dict(cap=cap, dette=dette, origine_dette=origine_dette, ev=ev, actions=actions, fx=fx, devise=devise,
+                 ebitda=valeur('ebitda_meur'), ebit=valeur('ebit_meur'),
+-                fcf=fcf if num(fcf) else None, origine_fcf=origine_fcf, sbc=sbc if num(sbc) and sbc >= 0 else None)
++                fcf=fcf if num(fcf) else None, origine_fcf=origine_fcf, sbc=sbc, fcf_apres_sbc=fcf_apres_sbc)
+ 
+ 
+ def _offre_bissection(ebitda, fcf, multiple_fin, levier):
+@@ -11120,7 +11122,7 @@
+     avant, dernier = trajectoire[-2:]
+     an5 = dernier * (dernier / avant) if avant > 0 and dernier > 0 else dernier + (dernier - avant)
+     try:
+-        fcf = [q['fcf'] * (v / base) for v in [*trajectoire, an5]]
++        fcf = [q['fcf_apres_sbc'] * (v / base) for v in [*trajectoire, an5]]
+         solution, raison = _offre_bissection(q['ebitda'], fcf, an5 / base, levier)
+     except ArithmeticError:
+         return arret('trajectoire hors limites')
+@@ -11143,7 +11145,7 @@
+             lecture = 'Plancher cohérent avec le baissier.'
+         else:
+             lecture = 'Ton baissier est plus généreux que ce qu’un acheteur paierait : baissier à relire.'
+-    out.update(statut='ok', offre_action=offre, ev0_meur=ev0, mise_pct=100 * (1 - dette0 / ev0),
++    out.update(statut='ok', sbc_documentee=q['sbc'] is not None, offre_action=offre, ev0_meur=ev0, mise_pct=100 * (1 - dette0 / ev0),
+                tri=100 * (multiple ** (1 / RACHAT_HORIZON) - 1), cours=cours, prix_au_pire=pire,
+                ecart_cours_pct=100 * (offre / cours - 1) if cours else None, ratio_prix_au_pire=ratio, lecture=lecture)
+     return out
+@@ -11201,19 +11203,25 @@
+         if annee and num(v) and evaluation and not est_projete and (cloture <= evaluation if cloture else annee < evaluation.year):
+             valeurs[annee] = v
+     derniere = max(valeurs, default=0)
+-    cinq = [valeurs.get(a) for a in range(derniere - 4, derniere + 1)]
++    serie = []
++    for annee in range(derniere, derniere - 5, -1):
++        if annee not in valeurs:
++            break
++        serie.append(valeurs[annee])
++    n = len(serie)
+     x = None
+-    note = 'Cinq exercices et coût du capital requis'
++    note = 'Trois exercices clos consécutifs requis' if n < 3 else 'Coût du capital non renseigné'
+     if branche in ('pari', 'actifs'):
+         note = 'n.a. · rentabilité opérationnelle non applicable'
+     elif rent.get('metrique') != ('ROE' if branche == 'finance' else 'ROIC'):
+         note = 'Série de rentabilité comparable non renseignée'
+-    elif all(num(v) for v in cinq) and num(cout):
+-        x = stx.median(cinq) - cout
++    elif n >= 3 and num(cout):
++        x = stx.median(serie) - cout
+         note = 'Au-dessus du coût du capital' if x >= 0 else 'Sous le coût du capital'
+     extra = 'ROIC sur peu de capital : voir plus bas' if num(x) and branche != 'finance' and G(R, 'capital.intensite') in CAPITAL_LEGER else ''
+     return _tuile_v277('rentabilite', 'Qualité', label, x, 'pts', _borne_v277(x, 0, 5), note,
+-                       'rentabilite.roic / rentabilite.wacc', detail=extra)
++                       'rentabilite.roic / rentabilite.wacc', detail=extra,
++                       ligne='Médiane %d ans' % n if num(x) and n < 5 else '')
+ 
+ 
+ def _cash_v277(D, R, q, branche):
+@@ -11232,16 +11240,27 @@
+                            q['devise'] or ('Dividendes et rachats nets' if num(x) else 'Distributions ou capitalisation non renseignées'),
+                            'quanti.dividendes_meur / quanti.rachats_nets_meur / meta.capitalisation_meur')
+     src = (q['origine_fcf'] or 'quanti.fcf_normalise_meur') + ' · quanti.sbc_meur · ' + q['origine_dette']
+-    x = 100 * (q['fcf'] - q['sbc']) / q['ev'] if not q['devise'] and all(num(q[k]) for k in ('fcf', 'sbc', 'ev')) else None
++    x = 100 * q['fcf_apres_sbc'] / q['ev'] if not q['devise'] and all(num(q[k]) for k in ('fcf_apres_sbc', 'ev')) else None
+     gc, tx = R.get('gc'), R.get('tx')
+     ecart = x + gc - tx if all(num(v) for v in (x, gc, tx)) else None
+     detail = 'Cash libre historique normalisé sur EV. La Visite projette le cash libre par action au cours.'
+-    if num(x) and q['fcf'] > 0 and q['sbc'] > .10 * q['fcf']:
+-        detail += ' Dont SBC : %s %% du FCF.' % fr(100 * q['sbc'] / q['fcf'], 1)
++    ligne = ''
++    sans_sbc = q['sbc'] is None
++    if num(x) and not sans_sbc and q['fcf'] > 0 and q['sbc'] > .10 * q['fcf']:
++        part = fr(100 * q['sbc'] / q['fcf'], 1)
++        ligne = 'dont SBC %s %%' % part
++        detail += ' Dont SBC : %s %% du FCF.' % part
+     niveau = ('vert' if ecart >= 0 else 'jaune' if ecart > -3 else 'rouge') if num(ecart) else 'gris'
+-    return _tuile_v277('cash', 'Cash', 'Rendement FCF sur EV', x, '%', niveau,
+-                       q['devise'] or ('Cash net de SBC, sur EV' if num(x) else 'FCF, SBC ou EV non renseigné'),
+-                       src, detail=detail)
++    if sans_sbc and niveau == 'vert':
++        niveau = 'jaune'
++    if not num(x):
++        note = q['devise'] or 'FCF ou EV non renseigné'
++    elif sans_sbc:
++        note = 'SBC non documentée : rendement possiblement surestimé'
++    else:
++        note = 'Cash net de SBC, sur EV'
++    return _tuile_v277('cash', 'Cash', 'Rendement FCF sur EV', x, '%', niveau, note, src,
++                       detail=detail, ligne=ligne)
+ 
+ 
+ def _risque_v277(q, branche):
+@@ -11325,9 +11344,23 @@
+                        revision_pct=rev if num(rev) else None, revision=fleche)
+ 
+ 
++def _controle_levier_v277(D, q):
++    levier = vv(G(D, 'rentabilite.levier'))
++    dette = q['dette']
++    if not (num(levier) and num(dette)):
++        return
++    if (levier > .05 and dette < 0) or (levier < -.05 and dette > 0):
++        libelle = 'Cohérence du signe du levier et de la dette nette'
++        motif = 'Levier %s× et dette nette %s M€ (%s). Vérifier les signes.' % (
++            fr(levier, 2, True), fr(dette, 2, True), q['origine_dette'])
++        warn(libelle + ' : ' + motif)
++        chk(libelle, 'alerte', motif)
++
++
+ def calc_lectures_v277(D, R):
+     """Exécuté après la décision, le prix et la ligne TRI."""
+     q = _quanti_v277(D, R)
++    _controle_levier_v277(D, q)
+     offre = calc_rachat(D, R, G(D, 'valo.scenarios'), q)
+     if isinstance(R.get('baissier'), dict):
+         texte = offre.get('lecture') or offre.get('motif') or 'prix au pire non disponible'
+--- a/atlas_html.py
++++ b/atlas_html.py
+@@ -540,20 +540,26 @@
+         valeur = item.get('texte') or ('%s %s' % (L.fr(item['valeur'], 1, item['unite'] == 'pts'), item['unite'])
+                                        if L.num(item['valeur']) else 'n.d.')
+         revision = item.get('revision')
+-        sous = ''
++        ligne = item.get('ligne') or ''
++        revision_detail = ''
+         if item['id'] == 'croissance':
+-            sous = '<small class="v277-revision%s">%s</small>' % (
+-                '' if revision else ' na',
+-                L.esc('%s Révisions BPA 3 mois : %s %%' % (revision, L.fr(item['revision_pct'], 1, True))
+-                      if revision else 'Révisions BPA 3 mois : n.d.'))
+-        detail = '<small class="v277-detail">%s</small>' % L.esc(item['detail']) if item.get('detail') and (
+-            L.num(item['valeur']) or item['id'] == 'croissance') else ''
++            if revision:
++                variation = L.fr(item['revision_pct'], 1, True) + ' %'
++                ligne = '%s Rév. BPA %s' % (revision, variation)
++                revision_detail = 'Révisions BPA 3 mois : ' + variation
++            else:
++                revision_detail = 'Révisions BPA 3 mois : n.d.'
++        note = item['note']
++        mots = note.split()
++        note_visible = ' '.join(mots[:8]) + '…' if len(mots) > 8 else note
++        infobulle = '\n'.join(filter(None, (note, ligne, item.get('detail'), revision_detail, item['source'])))
++        sous = '<small class="v277-ligne">%s</small>' % L.esc(ligne) if ligne else ''
+         tuiles.append(
+             '<div class="v277-tuile" data-chiffre="%s" data-niveau="%s" title="%s">'
+             '<span class="v277-theme"><i aria-label="%s"></i>%s</span><span class="v277-label">%s</span>'
+-            '<strong>%s</strong><small class="v277-note">%s</small>%s%s</div>' % (
+-                L.esc(item['id']), L.esc(niveau), L.esc(item['source']), L.esc(niveau), L.esc(item['theme']),
+-                L.esc(item['label']), L.esc(valeur), L.esc(item['note']), sous, detail))
++            '<strong>%s</strong><small class="v277-note">%s</small>%s</div>' % (
++                L.esc(item['id']), L.esc(niveau), L.esc(infobulle), L.esc(niveau), L.esc(item['theme']),
++                L.esc(item['label']), L.esc(valeur), L.esc(note_visible), sous))
+     return '<section class="v277-chiffres"><h3>🔢 Les 5 chiffres clés</h3><div class="v277-grille">%s</div></section>' % ''.join(tuiles)
+ 
+ 
+@@ -584,25 +590,27 @@
+         '<div class="v277-reglette" aria-hidden="true">%s</div><div class="v277-reperes">%s</div>%s'
+         '<p class="v277-acheteur" data-niveau="%s"><i></i><b>Acheteur %s</b> · %s</p>'
+         '<p class="v277-hypotheses">Levier maximal %s× EBITDA · mise %s %% · TRI %s/an · %s ans · '
+-        'sortie au multiple d’entrée · bénéfices du baissier.</p>%s</section>' % (
++        'sortie au multiple d’entrée · bénéfices du baissier · %s.</p>%s</section>' % (
+             titre, L.montant(r['offre_action']), ecart, points, legende, lecture, L.esc(acheteur['niveau']),
+             badge[acheteur['niveau']].lower(), L.esc(' · '.join(acheteur['motifs'])), L.fr(r['levier'], 1),
+-            L.fr(r['mise_pct'], 1), L.pct(r['tri'], 1), L.E.RACHAT_HORIZON, mention))
++            L.fr(r['mise_pct'], 1), L.pct(r['tri'], 1), L.E.RACHAT_HORIZON,
++            'FCF après SBC' if r.get('sbc_documentee') else 'FCF brut · SBC non documentée', mention))
+ 
+ 
+ CSS_V277 = """
+ .v277-chiffres { margin: 12px 0 16px; }
+-.v277-grille { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:.45rem; }
+-.v277-tuile { min-width:0; padding:.55rem .5rem; background:var(--theme-fond); border:1px solid var(--line); border-radius:10px; }
+-.v277-theme, .v277-label, .v277-note, .v277-detail, .v277-revision { display:block; }
++.v277-grille { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); grid-auto-rows:1fr; align-items:stretch; gap:.45rem; }
++.v277-tuile { min-width:0; padding:.55rem .5rem; background:var(--theme-fond); border:1px solid var(--line); border-top:3px solid var(--signal-v277,#59656b); border-radius:10px; }
++.v277-theme, .v277-label, .v277-note, .v277-ligne { display:block; }
+ .v277-theme { color:var(--theme-accent); font-weight:700; font-size:.72rem; }
+ .v277-label { font-weight:650; font-size:.74rem; line-height:1.25; margin:.35rem 0; overflow-wrap:anywhere; }
+-.v277-tuile strong { display:block; font-size:1rem; line-height:1.25; overflow-wrap:anywhere; }
+-.v277-note,.v277-revision,.v277-detail { font-size:.68rem; color:var(--dim); line-height:1.3; margin-top:.3rem; }
+-.v277-tuile i,.v277-acheteur i { display:inline-block; width:.52rem; height:.52rem; border-radius:50%; background:var(--signal-v277,#79868a); margin-right:.32rem; }
+-[data-niveau="vert"] { --signal-v277:#288253; }
+-[data-niveau="jaune"] { --signal-v277:#a06a16; }
+-[data-niveau="rouge"] { --signal-v277:#b14949; }
++.v277-tuile strong { display:block; color:var(--signal-v277,#59656b); font-size:1rem; line-height:1.25; overflow-wrap:anywhere; }
++.v277-note,.v277-ligne { font-size:.68rem; color:var(--dim); line-height:1.3; margin-top:.3rem; }
++.v277-ligne { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
++.v277-tuile i,.v277-acheteur i { display:inline-block; width:.52rem; height:.52rem; border-radius:50%; background:var(--signal-v277,#59656b); margin-right:.32rem; }
++[data-niveau="vert"] { --signal-v277:#216c45; }
++[data-niveau="jaune"] { --signal-v277:#85530c; }
++[data-niveau="rouge"] { --signal-v277:#a43232; }
+ .v277-rachat { margin:12px 0; padding:13px 14px; border:1px solid var(--line); border-radius:11px; background:var(--theme-fond); }
+ .v277-rachat h3 { margin-top:0; }
+ .v277-rachat p { font-size:12px; }

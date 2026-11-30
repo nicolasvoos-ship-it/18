@@ -13,6 +13,10 @@ def run(engine, src, dest):
         raise SystemExit(r.stderr)
     return dest / (src.stem + '.html'), json.loads((dest / (src.stem + '.calc.json')).read_text(encoding='utf-8'))
 def champs(ligne): return [c.strip() for c in ligne.split(' | ')]
+def sz(t):
+    # V27.7.2 : l'Atlas retire les « ,0 » inutiles ; la ligne TRI garde son format
+    t = str(t)
+    return t[:-2] if t.endswith(',0') else t
 def atlas_affiche(page):
     t = lambda pat: (re.search(pat, page, re.S) or [None, None])[1]
     tiles = re.findall(r'<dt>(.*?)</dt><dd class="[^"]*">(.*?)<small>', page)
@@ -42,11 +46,11 @@ for name in sys.argv[4:]:
     if prix_tri in ('', 'n.d.'):
         if 'non publiable' not in aff['prix_bandeau']: diffs.append('prix non publiable mal affiché : ' + aff['prix_bandeau'])
         if aff['cercle']: diffs.append('cercle affiché sans prix')
-    elif not aff['prix_bandeau'].startswith(prix_tri): diffs.append('prix bandeau %r ≠ TRI %r' % (aff['prix_bandeau'], prix_tri))
+    elif not aff['prix_bandeau'].startswith(sz(prix_tri).removesuffix(',00')): diffs.append('prix bandeau %r ≠ TRI %r' % (aff['prix_bandeau'], prix_tri))
     rdt = aff['tuiles'].get('Rendement net estimé', '')
-    if (cn[8] or 'n.d.') != rdt.strip(): diffs.append('rendement tuile %r ≠ TRI %r' % (rdt, cn[8]))
+    if sz(cn[8] or 'n.d.') != rdt.strip(): diffs.append('rendement tuile %r ≠ TRI %r' % (rdt, cn[8]))
     cap = aff['tuiles'].get('Capital préservé au cours', '')
-    if (cn[9] or 'n.d.') != cap.strip(): diffs.append('capital tuile %r ≠ TRI %r' % (cap, cn[9]))
+    if sz(cn[9] or 'n.d.') != cap.strip(): diffs.append('capital tuile %r ≠ TRI %r' % (cap, cn[9]))
     ok = not diffs; ok_all &= ok
     rows.append(dict(dossier=name, ok=ok, ancien=old_html.name, atlas=new_html.name, consigne=a_new, verdict=new_calc.get('verdict_final'),
                      retenu=cn[8], prix=cn[5] or 'n.d.', tx=cn[7], capital=cn[9], ligne=l_new, affichage=aff, ecarts=diffs))

@@ -29,8 +29,9 @@ RACHAT_FP_MIN = 0.35
 REGLAGES_FORMAT = 'reglages-1'          # V26.7 : clé des réglettes indépendante du numéro de version
 REGLAGES_ANCIENS = ('V26.6', 'V26.5.1', 'V26.5')  # clés des versions précédentes, relues si la nouvelle est vide
 POIDS_DEF = {'baissier': .25, 'central': .50, 'haussier': .25}
-VERSION = "V27.7.3"
-VERSION_DATE = "29/11/2026"
+VERSION = "V27.9"
+from machine_cash import calculer_machine, rendu as rendu_machine
+VERSION_DATE = "30/11/2026"
 DEVISES_SANS_DECIMALES = frozenset('BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split())
 # Journal des versions archive dans NICO_Historique_Versions.md (hors Projet, sur le PC de Nico).
 # V27.6 : rendu Atlas PC par défaut (atlas_html.py, atlas.css, atlas_fonts.css) pour toutes les branches ; ancien rendu via --carnet.
@@ -1119,12 +1120,164 @@ def appliquer_plancher(D, R, Bs, ctx, pmax, _prix, C, mact):
         'prix plancher %s%s' % (fplafond(R['P60'], G(D, 'meta.devise')), ' — limite le prix d’achat' if R['plancher_limite'] else ' — non contraignant'))
 
 
+def trajectoire_publiee(D):
+    """Même fenêtre et mêmes définitions pour les quatre indicateurs."""
+    if est_financier(D) or actifs_declenche(D) or pari_declenche(D)[0]:
+        return None
+    tb = G(D, 'croissance.tableau', {})
+    tb = tb if isinstance(tb, dict) else {}
+    labels = tb.get('annees')
+    labels = labels if isinstance(labels, list) else []
+    estime = tb.get('n_estime')
+    if estime is not None:
+        n = _nb(estime)
+        labels = labels[:len(labels) - int(n)] if num(n) and n.is_integer() and 0 <= n <= len(labels) else []
+    evaluation = _date_complete(G(D, 'meta.date_eval'))
+    premier = _date_complete(G(D, 'valo.premier_exercice'))
+    # Le premier exercice projeté peut clore en cours d'année civile.
+    dernier = premier.year - 1 if premier and evaluation and 0 < (premier - evaluation).days <= 370 else None
+    dates = {}
+    for i, label in enumerate(labels):
+        match = re.fullmatch(r'(?:FY\s*)?((?:19|20)\d{2})(?:A)?', str(label).strip(), re.I)
+        an = int(match[1]) if match else None
+        if an and evaluation and (an <= dernier if dernier is not None else an < evaluation.year):
+            dates[an] = i if an not in dates else None
+    fin = dernier if dernier is not None else max(dates, default=0)
+    ans = list(range(fin - 2, fin + 1)) if fin and evaluation and evaluation.year - fin <= 2 else []
+    lignes = [(_sans_accent(n).strip(), s) for n, s in _lignes_valides(tb)]
+    def realise(x):
+        return None if V(x)['prov'] == 'E' else _nb(vv(x))
+    def serie(motifs):
+        for motif in motifs:
+            choix = [s for n, s in lignes if re.fullmatch(motif, n)]
+            if choix:
+                if len(choix) != 1:
+                    return []
+                return [realise(choix[0][i]) if i is not None and i < len(choix[0]) else None
+                        for i in (dates.get(an) for an in ans)]
+        return []
+    marges = [('opérationnelle', r'marge (?:operationnelle|ebit)\s*(?:\(%\)|%)?'),
+              ('brute', r'marge brute\s*(?:\(%\)|%)?'),
+              ('nette', r'marge nette\s*(?:\(%\)|%)?')]
+    marge_nom, marge = 'Marge', []
+    for nom, motif in marges:
+        marge = serie([motif])
+        if marge:
+            marge_nom = 'Marge ' + nom
+            break
+    roic = {}
+    if (str(vv(G(D, 'rentabilite.metrique', 'ROIC'))).upper().strip() == 'ROIC'
+            and not str(vv(G(D, 'rentabilite.prov', ''))).strip().upper().startswith('E')):
+        for p in G(D, 'rentabilite.roic', []):
+            if isinstance(p, (tuple, list)) and len(p) >= 2 and str(p[0]).isdigit():
+                an = int(p[0])
+                estime = len(p) > 2 and str(p[2]).strip().upper().startswith('E')
+                roic[an] = realise(p[1]) if an not in roic and not estime else None
+    donnees = [('BPA', serie([r'(?:bpa|eps)(?: dilue)?(?: \([^)]+\))?']), False),
+               ('FCF/action', serie([r'fcf\s*(?:/|par)\s*(?:action|titre)(?: \([^)]+\))?']), False),
+               (marge_nom, marge, True), ('ROIC', [roic.get(an) for an in ans], True)]
+    mesures = {}
+    for nom, vals, points in donnees:
+        if len(vals) != 3 or not all(num(v) for v in vals):
+            continue
+        a, b, c = vals
+        # Une base nulle rend la variation relative indéfinie.
+        if not points and a == 0:
+            continue
+        delta = c - a if points else 100 * (c - a) / abs(a)
+        seuil = 2 if points else 10
+        baisse = a > b > c and delta <= -seuil + 1e-9
+        mesures[nom] = dict(valeurs=vals, delta=delta, unite='pts' if points else '%', baisse=baisse)
+    baisses = [nom for nom, mesure in mesures.items() if mesure['baisse']]
+    erosion = len(baisses) >= 3
+    lab = ('Érosion confirmée' if erosion else 'Historique incomplet' if len(mesures) < 3 else
+           'Replis à surveiller' if baisses else 'Pas d’érosion généralisée détectée')
+    return dict(lab=lab, erosion=erosion, mesures=mesures, baisses=baisses, annees=ans)
+
+
+def priorite_qualite(D, R):
+    if G(R, 'machine_cash.bloque'):
+        return False
+    ev = _date_complete(G(D, 'meta.date_eval'))
+    prix = _date_complete(G(D, 'meta.date_cours'))
+    publication = _date_complete(G(D, 'resultats.publication.date'))
+    if not (ev and prix and publication and 0 <= (ev - prix).days <= 7 and 0 <= (ev - publication).days <= 215
+            and G(D, 'resultats.publication.source') and not G(R, 'q.provisoire')):
+        return False
+    mesures = G(R, 'trajectoire.mesures', {})
+    return (G(R, 'boule_neige.lab') == 'BOULE DE NEIGE ÉTAYÉE'
+            and G(R, 'action.admissibilite', G(R, 'action.act')) in ('ACHETER', 'RENFORCER')
+            and len(mesures) == 4 and not G(R, 'trajectoire.baisses')
+            and all(mesures[k]['delta'] > 0 and min(mesures[k]['valeurs']) > 0 for k in ('BPA', 'FCF/action'))
+            and all(mesures[k]['valeurs'][-1] >= mesures[k]['valeurs'][-2] for k in ('BPA', 'FCF/action'))
+            and not G(R, 'rentab.serie_estimee')
+            and num(G(R, 'rentab.wacc')) and min(mesures['ROIC']['valeurs']) > R['rentab']['wacc']
+            and num(R.get('tri_mult_constant')) and num(R.get('tx')) and R['tri_mult_constant'] >= R['tx'])
+
+
+def repli_iwda(bloc, evaluation):
+    if not isinstance(bloc, dict) or not evaluation:
+        return None
+    date, haut = _date_complete(bloc.get('date')), _date_complete(bloc.get('date_sommet'))
+    cours, sommet = _nb(vv(bloc.get('cloture_eur'))), _nb(vv(bloc.get('max_cloture_52s_eur')))
+    source = bloc.get('source')
+    if not (date and haut and 0 <= (evaluation - date).days <= 7 and 0 <= (date - haut).days < 364
+            and num(cours) and num(sommet) and 0 < cours <= sommet and isinstance(source, str) and source.strip()):
+        return None
+    return dict(repli_pct=100 * (1 - cours / sommet), en_repli=cours <= .9 * sommet,
+                date=date.isoformat(), date_sommet=haut.isoformat(), source=source.strip())
+
+
+def lecture_cycle_publie(D):
+    badge = _sans_accent(vv(G(D, 'profil.cycle')))
+    cyclique = ('de cycle' in badge or G(D, 'taux_exige.cyclicite') is True
+                or _sans_accent(G(D, 'lecture.lynch.categorie')) in ('cyclique', 'cyclical')
+                or actifs_declenche(D) in ('MINIÈRE', 'PÉTROLE-GAZ', 'ARMATEUR'))
+    if not cyclique:
+        return None
+    bloc = G(D, 'cycle_observe', {})
+    bloc = bloc if isinstance(bloc, dict) else {}
+    kpi = bloc.get('indicateur_demande')
+    periode = bloc.get('frequence')
+    intervalle = {'T': (70, 110, 190), 'S': (150, 215, 305)}.get(str(periode))
+    obs = bloc.get('observations')
+    ev = _date_complete(G(D, 'meta.date_eval'))
+    etat = dict(lab='Cycle à documenter', texte='Comparer deux publications successives sur la demande et la marge opérationnelle, à périmètre constant.')
+    if not (ev and intervalle and isinstance(kpi, str) and kpi.strip() and isinstance(obs, list) and len(obs) == 2):
+        return etat
+    ds, publications, vals = [], [], []
+    for o in obs:
+        if not isinstance(o, dict):
+            return etat
+        fin, pub = _date_complete(o.get('fin')), _date_complete(o.get('publication'))
+        demande, marge = _nb(vv(o.get('demande_yoy_pct'))), _nb(vv(o.get('marge_op_yoy_pts')))
+        if not (fin and pub and fin <= pub <= ev and isinstance(o.get('source'), str)
+                and o['source'].strip() and num(demande) and num(marge)):
+            return etat
+        ds.append(fin)
+        publications.append(pub)
+        vals.append((demande, marge))
+    mini, maxi, age = intervalle
+    if not (mini <= (ds[1] - ds[0]).days <= maxi and publications[0] < publications[1] and (ev - ds[1]).days <= age):
+        return etat
+    if all(d > 0 and m > 0 for d, m in vals):
+        lab = 'Demande et marge en progression'
+        txt = 'Réexaminer le dossier au bénéfice de milieu de cycle et tester la trésorerie au creux.'
+    elif all(d < 0 and m < 0 for d, m in vals):
+        lab = 'Demande et marge en contraction'
+        txt = 'Rejouer le baissier avec les données publiées et vérifier le besoin de financement.'
+    else:
+        lab = 'Cycle incertain'
+        txt = 'Attendre la prochaine mesure comparable avant de conclure à un changement de phase.'
+    return dict(lab=lab, texte=txt, indicateur=kpi.strip(), observations=obs)
+
+
 def calculer(D, sans_valorisation=False):
     WARN.clear()
     CHK.clear()
     for n_ in normaliser_entrees(D):
         warn(n_)
-    R = {'calc': False, 'socle_dividende': eval_socle_dividende(D)}
+    R = {'calc': False, 'socle_dividende': eval_socle_dividende(D), 'machine_cash': calculer_machine(D)}
     meta = D.get('meta') or {}
     valo = D.get('valo') or {}
     cours = vv(meta.get('cours')); x0 = meta.get('fx_eur', 1.0) or 1.0
@@ -1139,6 +1292,8 @@ def calculer(D, sans_valorisation=False):
     if R['rentab'].get('tend') and decl in ('STABLE', 'EN HAUSSE', 'EN BAISSE', 'VOLATILE') and decl != R['rentab']['tend']:
         warn('Tendance de rentabilit\u00e9 d\u00e9clar\u00e9e %s, mesur\u00e9e %s : expliquer l\u2019\u00e9cart dans tendance_preuve.' % (decl, R['rentab']['tend']))
     calc_inities(D, R)
+    R['trajectoire'] = trajectoire_publiee(D)
+    R['cycle_observe'] = lecture_cycle_publie(D)
     calc_taux_exige(D, R)
 
     scs = valo.get('scenarios') or {}
@@ -1544,6 +1699,10 @@ def portes(D, R):
          ('Unit\u00e9s', (not R.get('unites_suspectes')) if calc else None),
          ('Plancher \u221240 %', (R['cap_cours'] >= CAP_MIN) if (calc and num(R.get('cap_cours'))) else None),
          ('Prix', (R.get('porte_prix') == 'ouverte') if calc else None)]
+    if G(R, 'trajectoire.erosion'):
+        P.insert(1, ('Érosion des fondamentaux', False))
+    if G(R, 'machine_cash.active'):
+        P.insert(1, ('Machine à cash', not G(R, 'machine_cash.bloque')))
     R['portes'] = P
     return P
 
@@ -1608,6 +1767,11 @@ def verdict_final(D, R):
                 and vv(meta.get('cours')) > R['PR'] + 1e-9):
             E.append((8, 'ACHAT COMPL\u00c9MENTAIRE POSSIBLE',
                       'cours entre le prix de renforcement (%s) et le prix d\'achat' % fplafond(R['PR'], G(D, 'meta.devise'))))
+    if not exclu and (veut or sur_prix) and G(R, 'trajectoire.erosion'):
+        E.append((5, 'WATCHLIST — CONFIRMATION', 'érosion sur trois exercices clos (' +
+                  ', '.join(R['trajectoire']['baisses']) + ') : achat durable suspendu'))
+    if not exclu and (veut or sur_prix) and G(R, 'machine_cash.bloque'):
+        E.append((5, 'WATCHLIST — CONFIRMATION', R['machine_cash']['motif']))
     E.sort(key=lambda e: e[0])
     vf = E[0][1] if E else (prop or 'n.d.')
     motifs = [E[0][2]] if E else []
@@ -4275,6 +4439,14 @@ def ligne_nico(D, R):
         if A.get('ordre') and not A['ordre'].startswith('arbitrage'):
             consigne += ' · ' + A['ordre'].replace('|', '/')
         pre = ' · '.join(filter(None, (pre, consigne)))
+    if G(R, 'machine_cash.active'):
+        m = R['machine_cash']
+        mc = str(m['score']) + ' %' if m['score'] is not None else 'non déterminable'
+        note = ('Machine à cash ' + mc + ' · ' + m['etat'] + ' · ' + note)
+    if R.get('priorite_qualite'):
+        note = 'Priorité qualité à prix admissible · ' + note
+    elif G(R, 'trajectoire.erosion'):
+        note = 'Érosion confirmée · ' + note
     if R.get('arbitrage_place'):
         arbitrage = R['arbitrage_place']
         pre += ' · ' + arbitrage['consigne'].replace('|', '/') + ' (%s/%s écarts datés)' % (arbitrage['couverture'], arbitrage['lignes'])
@@ -4476,6 +4648,10 @@ def resume(D, R):
          'Suivi : %s \u2014 %s (%s) \u00b7 priorit\u00e9 %s' % (v.get('suivi') or 'n.d.', v.get('suivi_condition') or 'n.d.',
                                                                v.get('suivi_date') or 'n.d.', R.get('priorite') or 'n.d.')]
     L.insert(2, 'Portes : ' + portes_txt(R))
+    if R.get('cycle_observe'):
+        L.append('Cycle de l’activité · ' + R['cycle_observe']['lab'] + '. ' + R['cycle_observe']['texte'])
+    if R.get('priorite_qualite'):
+        L.append('Priorité qualité à prix admissible · croissance financée et rendement suffisant à multiple constant.')
     _Pt = R.get('partition') or {}
     if _Pt.get('bloc'):
         L.insert(3, '🎼 Bloc : %s — %s%s' % (_Pt.get('nom'), _Pt.get('justif'),
@@ -5951,6 +6127,13 @@ def calc_action(D, R):
         elif num(ecart) and ecart < -5:
             act, lvl = 'ALLÉGER', 3
             pq = 'rendement attendu %s %%/an, %s pts sous ton seuil' % (fr(rt, 1), fr(-ecart, 0))
+        elif (num(ecart) and ecart < 0 and (G(R, 'trajectoire.erosion') or
+                (not R.get('socle_dividende') and G(R, 'boule_neige.lab') in
+                 ('BOULE DE NEIGE LIMITÉE', 'CROISSANCE DESTRUCTRICE')))):
+            act, lvl = 'ALLÉGER', 3
+            constat = 'érosion confirmée' if G(R, 'trajectoire.erosion') else R['boule_neige']['txt']
+            pq = ('%s · rendement futur de %s %%/an pour %s %% exigés. '
+                  'Réduire la ligne après vérification des frais et de la fiscalité de cession.' % (constat, fr(rt, 1), fr(tx, 1)))
         elif num(ecart) and ecart < 0:
             act, lvl = 'GARDER, NE PAS RENFORCER', 4
             pq = 'rendement attendu %s %%/an, juste sous ton seuil de %s %%' % (fr(rt, 1), fr(tx, 0))
@@ -6439,6 +6622,10 @@ def calc_recit(D, R):
             titre = RECIT_NUANCES[nuance][2]
         elif nuance != 'PAS QUE LE PRIX' and re.search(r'bon prix', titre, re.I):
             titre = _phrase(titre.rstrip('.')) .rstrip('.') + ' — ' + RECIT_NUANCES[nuance][2][0].lower() + RECIT_NUANCES[nuance][2][1:]
+    if G(R, 'trajectoire.erosion') and not A_.get('plan_tactique') and typ not in ('HORS PERIMETRE', 'A CORRIGER'):
+        titre = 'Plusieurs chiffres publiés reculent depuis deux exercices.'
+    if G(R, 'machine_cash.bloque') and not A_.get('plan_tactique') and typ not in ('HORS PERIMETRE', 'A CORRIGER'):
+        titre = 'Machine à cash : ' + R['machine_cash']['etat'].lower() + '. Achat durable suspendu.'
     # -- chapeau
     chap = []
     tnm, cap = vv(G(D, 'plancher.tresorerie_nette_meur')), vv(meta.get('capitalisation_meur'))
@@ -11503,6 +11690,13 @@ def traiter_dossier(D, src, pf_chemin=None):
         if R.get('socle_dividende') and not R['socle_dividende']['valide'] and G(R, 'action.act', '').startswith(('ACHET', 'ACHAT', 'RENFORC', 'ATTENDRE LE PRIX')):
             R['action'].update(act='DOCUMENTER LA RENTE', lvl=4, pourquoi=' · '.join(R['socle_dividende']['motifs']), ordre='Vérifier la couverture avant toute entrée.')
         R['sensibilite_plafond'] = G(R, 'actifs.sensibilites') or sensibilite_plafond(D, R)
+    if G(R, 'machine_cash.bloque') and not (R.get('exclusion') or G(R, 'pari.actif') or G(R, 'actifs.actif')):
+        action = R.get('action') or {}
+        if action.get('act', '').startswith(('ACHETER', 'RENFORCER', 'ATTENDRE LE PRIX')) and 'TACTIQU' not in action.get('act', ''):
+            action.update(act='CONSERVER — RÉEXAMINER' if R.get('detenue') else 'ATTENDRE LES PREUVES',
+                          lvl=3, pourquoi=R['machine_cash']['motif'], ordre='Revoir la demande, les marges et le cash avant tout achat durable.')
+        if R.get('taille'):
+            R['taille']['statut'] = 'conditionnel'
     _sur(calc_angles_morts, D, R)
     _sur(calc_mister_market, D, R)  # V27.4 : lecture seule, après le rendement et le taux exigé
     _sur(calc_partition, D, R, PF)  # V26.5.1 : bloc de la Partition et place dans le portefeuille (lecture seule, R3)
@@ -11533,6 +11727,10 @@ def traiter_dossier(D, src, pf_chemin=None):
     nbm, nbp = compter_these(G(D, 'acte0.these.texte'))
     if nbm > 80 or not (3 <= nbp <= 4):
         warn('Th\u00e8se : %s mots / %s phrases \u2014 format 3 \u00e0 4 phrases, 80 mots au plus.' % (nbm, nbp))
+    if 'iwda' in D:
+        R['repli_iwda'] = repli_iwda(D['iwda'], _date_complete(G(D, 'meta.date_eval')))
+    if priorite_qualite(D, R):
+        R['priorite_qualite'] = True
     R['nico'] = ligne_nico(D, R)
     portes(D, R)
     calc_lectures_v277(D, R)
@@ -11556,8 +11754,8 @@ def page_dossier(D, R, style, journal, src_dir=None):
         from atlas_html import rendre as rendre_atlas
         return rendre_atlas(D, R, sys.modules[__name__], src_dir)
     if style == 'historique' or R['conviction_pilote']['special']:
-        return rendu(D, R)
-    return rendre(D, R, style)
+        return rendu(D, R).replace('</body>', rendu_machine(D, R) + '</body>')
+    return rendre(D, R, style).replace('</body>', rendu_machine(D, R) + '</body>')
 
 
 def main():

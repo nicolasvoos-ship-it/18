@@ -1,0 +1,662 @@
+--- a/nico.py
++++ b/nico.py
+@@ -21,10 +21,15 @@
+ from decimal import Decimal
+ 
+ TOB, TAX_PV = 0.0035, 0.10
++RACHAT_TRI = 0.20
++RACHAT_HORIZON = 5
++RACHAT_TAUX_DETTE = 0.08
++RACHAT_IMPOT = 0.25
++RACHAT_FP_MIN = 0.35
+ REGLAGES_FORMAT = 'reglages-1'          # V26.7 : clé des réglettes indépendante du numéro de version
+ REGLAGES_ANCIENS = ('V26.6', 'V26.5.1', 'V26.5')  # clés des versions précédentes, relues si la nouvelle est vide
+ POIDS_DEF = {'baissier': .25, 'central': .50, 'haussier': .25}
+-VERSION = "V27.6.2"
++VERSION = "V27.7"
+ VERSION_DATE = "29/11/2026"
+ DEVISES_SANS_DECIMALES = frozenset('BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split())
+ # Journal des versions archive dans NICO_Historique_Versions.md (hors Projet, sur le PC de Nico).
+@@ -8573,11 +8578,7 @@
+     else:
+         L.append(_sig('credibilite', '👔 Crédibilité de la direction', 'nd', 'promesses, ratés et guidance non renseignés'))
+     # 📈 révisions du consensus BPA à 3 mois
+-    rv = S.get('revisions_bpa') if isinstance(S.get('revisions_bpa'), dict) else {}
+-    pct = _nb(rv.get('revision_pct'))
+-    if not num(pct):
+-        c0, c1 = _nb(rv.get('consensus_3m')), _nb(rv.get('consensus'))
+-        pct = 100.0 * (c1 / c0 - 1.0) if (num(c0) and num(c1) and c0 > 0) else None
++    pct, rv = _revision_bpa_3m(D)
+     if num(pct):
+         e = 'vert' if pct >= SIG_REVISION - 1e-9 else 'rouge' if pct <= -SIG_REVISION + 1e-9 else 'jaune'
+         L.append(_sig('revisions', '📈 Révisions des analystes', e, 'consensus BPA %s %% en 3 mois%s' % (
+@@ -10931,6 +10932,415 @@
+             values.extend(v for y,v in zip(table['annees'],series) if str(y).upper().strip() in annual_labels and num(v))
+     if values and max(values)-min(values)>max(.011,.01*max(map(abs,values))):
+         raise ValueError('Calcul suspendu : BPA publié divergent pour le même exercice. Vérifier période, dilution, devise et unité du titre.')
++
++
++# ------------------------------------------------------------------ V27.7 : repères en lecture seule
++
++def _capital_financier_v277(D):
++    """Les montants *_meur sont déjà normalisés sur la capitalisation EUR."""
++    publication = G(D, 'quanti.devise_publication', G(D, 'meta.devise_publication'))
++    cotation = G(D, 'meta.devise')
++    if publication is None and cotation == 'EUR' and G(D, 'meta.type_cotation', '') != 'ADR':
++        publication = 'EUR'
++    taux = vv(G(D, 'quanti.taux_conversion'))
++    if (not isinstance(publication, str) or not re.fullmatch(r'[A-Za-z]{3}', publication.strip())
++            or (publication.strip().upper() != 'EUR' and not (num(taux) and taux > 0))):
++        return 'devise à confirmer'
++    return ''
++
++
++def _actions_v277(D):
++    for champ in ('actions_diluees_m', 'meta.actions_diluees_m', 'valo.cash_action.actions_diluees_m'):
++        brut = G(D, champ)
++        if brut is not None:
++            n = vv(brut)
++            return (n, champ) if num(n) and n > 0 else (None, '')
++    return None, ''
++
++
++def _quanti_v277(D, R):
++    def valeur(champ):
++        v = vv(G(D, 'quanti.' + champ))
++        return v if num(v) else None
++
++    cap = vv(G(D, 'meta.capitalisation_meur'))
++    cap = cap if num(cap) and cap > 0 else None
++    dette, origine_dette = vv(G(D, 'dette_nette_m')), 'dette_nette_m'
++    if G(D, 'dette_nette_m') is None:
++        tn = vv(G(D, 'plancher.tresorerie_nette_meur'))
++        dette, origine_dette = (-tn if num(tn) else None), '−plancher.tresorerie_nette_meur'
++    dette = dette if num(dette) else None
++    actions, origine_actions = _actions_v277(D)
++    cotation = G(D, 'meta.devise')
++    fx = 1.0 if cotation == 'EUR' else vv(G(D, 'meta.fx_eur')) if isinstance(cotation, str) and cotation.strip() else None
++    fx = fx if num(fx) and fx > 0 else None
++    devise = _capital_financier_v277(D)
++    if G(D, 'dette_nette_m') is None and G(D, 'plancher.tresorerie_nette_meur') is None and num(fx) and not devise:
++        if G(R, 'pari.actif') and num(tn := vv(G(D, 'pari.tresorerie_nette_m'))):
++            dette, origine_dette = -tn * fx, '−pari.tresorerie_nette_m · FX cotation'
++        elif G(R, 'actifs.actif') and num(da := G(R, 'actifs.sc_sectoriels.stress_actuel.dette_nette_m')):
++            dette, origine_dette = da * fx, 'actifs.sc_sectoriels.stress_actuel.dette_nette_m · FX cotation'
++        elif G(R, 'actifs.actif') and num(tn := vv(G(D, 'actif.tresorerie_nette_m'))):
++            dette, origine_dette = -tn * fx, '−actif.tresorerie_nette_m · FX cotation'
++    ev = cap + dette if num(cap) and num(dette) else None
++    ev = ev if num(ev) and ev > 0 else None
++
++    fcf = valeur('fcf_normalise_meur')
++    origine_fcf = 'quanti.fcf_normalise_meur' if num(fcf) else ''
++    if not devise and G(D, 'quanti.fcf_normalise_meur') is None and num(actions) and num(fx):
++        sg = R.get('sources_g') or {}
++        # Même série FCF/action que La Visite, mais exercices clos et non projetés.
++        n = sg.get('nh') or 0
++        hist = list(zip((sg.get('annees') or [])[:n], (sg.get('fcf') or [])[:n]))
++        if len(hist) >= 3:
++            trois = hist[-3:]
++            ans = [_annee(k) for k, _ in trois]
++            if all(a is not None for a in ans) and ans == list(range(ans[0], ans[0] + 3)) and all(num(v) for _, v in trois):
++                fcf = stx.median(v for _, v in trois) * actions * fx
++                origine_fcf = 'médiane des trois FCF/action clos · %s · FX cotation' % origine_actions
++    sbc = valeur('sbc_meur')
++    return dict(cap=cap, dette=dette, origine_dette=origine_dette, ev=ev, actions=actions, fx=fx, devise=devise,
++                ebitda=valeur('ebitda_meur'), ebit=valeur('ebit_meur'),
++                fcf=fcf if num(fcf) else None, origine_fcf=origine_fcf, sbc=sbc if num(sbc) and sbc >= 0 else None)
++
++
++def _offre_bissection(ebitda, fcf, multiple_fin, levier):
++    """Renvoie EV, dette initiale et ratio des mises. Compare les mises à leur valeur cible."""
++    cible = (1 + RACHAT_TRI) ** RACHAT_HORIZON
++    cout_net = RACHAT_TAUX_DETTE * (1 - RACHAT_IMPOT)
++    facteur = (1 + cout_net) ** RACHAT_HORIZON
++    flux_fin = sum(v * (1 + cout_net) ** (RACHAT_HORIZON - t) for t, v in enumerate(fcf, 1))
++    cap_dette = ebitda * levier
++    part_dette = 1 - RACHAT_FP_MIN
++    coude = cap_dette / part_dette
++    # ROI à gauche = constante + flux_fin / ((1-part_dette)*EV).
++    # ROI à droite = multiple_fin + surplus / (EV-cap_dette).
++    surplus = flux_fin + cap_dette * (multiple_fin - facteur)
++    pente_gauche = multiple_fin - part_dette * facteur - cible * RACHAT_FP_MIN
++    pente_droite = multiple_fin - cible
++    if not all(num(v) for v in (flux_fin, cap_dette, coude, surplus, pente_gauche, pente_droite)):
++        return None, 'paramètres hors limites'
++    if pente_droite > 0 or (pente_droite == 0 and surplus >= 0):
++        return None, 'aucun plafond fini dans ce modèle'
++    au_coude = pente_gauche * coude + flux_fin
++    if coude > 0 and au_coude <= 0 and flux_fin > 0:
++        bas, haut = 0.0, coude  # ROI décroissant : flux_fin > 0.
++    elif surplus > 0 and pente_droite < 0 and au_coude >= 0:
++        bas, haut = coude, max(1.0, coude, cap_dette + 2 * surplus / -pente_droite)
++    else:
++        return None, 'aucune offre positive au TRI exigé'
++    if not num(haut):
++        return None, 'intervalle de recherche hors limites'
++
++    def marge(ev):
++        dette = min(cap_dette, part_dette * ev)
++        return (multiple_fin - cible) * ev + (cible - facteur) * dette + flux_fin
++
++    # Bornes de signes opposés sur un segment où le ROI décroît.
++    if marge(bas) < -1e-10 or marge(haut) > 1e-10:
++        return None, 'intervalle non encadré'
++    for _ in range(80):
++        milieu = bas + (haut - bas) / 2
++        if marge(milieu) >= 0:
++            bas = milieu
++        else:
++            haut = milieu
++    if not bas > 0:
++        return None, 'aucune offre positive au TRI exigé'
++    dette = min(cap_dette, part_dette * bas)
++    dette_fin = dette
++    for v in fcf:
++        dette_fin = dette_fin * (1 + cout_net) - v
++    ratio = (multiple_fin * bas - dette_fin) / (bas - dette)
++    if not num(ratio) or ratio <= 0:
++        return None, 'mise finale non positive'
++    return (bas, dette, ratio), ''
++
++
++def _acheteur_v277(D, cap):
++    c = vv(G(D, 'rachat.actionnaire_controle_pct'))
++    f = vv(G(D, 'rachat.flottant_pct'))
++    c = c if num(c) and 0 <= c <= 100 else None
++    f = f if num(f) and 0 <= f <= 100 else None
++    rouge, jaune = [], []
++    if num(c) and c > 50:
++        rouge.append('actionnaire de contrôle > 50 %')
++    elif num(c) and c >= 30:
++        jaune.append('actionnaire de contrôle entre 30 et 50 %')
++    if num(f) and f < 15:
++        rouge.append('flottant < 15 %')
++    if num(cap) and cap < 50:
++        rouge.append('capitalisation < 50 M€')
++    elif num(cap) and cap <= 150:
++        jaune.append('capitalisation de 50 à 150 M€')
++    if c is None or f is None:
++        jaune.append('actionnariat à documenter')
++    if cap is None:
++        jaune.append('capitalisation à documenter')
++    return dict(niveau='rouge' if rouge else 'jaune' if jaune else 'vert',
++                motifs=rouge + jaune or ['aucun des freins testés relevé'])
++
++
++def calc_rachat(D, R, scs, donnees=None):
++    """Repère d'acquisition en M€ ; aucun appel avant les portes de décision."""
++    q = donnees if donnees is not None else _quanti_v277(D, R)
++    out = {k: None for k in ('offre_action', 'ev0_meur', 'levier', 'mise_pct', 'tri',
++                             'ecart_cours_pct', 'ratio_prix_au_pire', 'prix_au_pire', 'cours', 'lecture')}
++    out.update(statut='n.a.', motif='', acheteur=_acheteur_v277(D, q['cap']))
++    R['rachat'] = out
++
++    def arret(motif):
++        out['motif'] = motif
++        return out
++
++    if R.get('exclusion') or R.get('assurance_or'):
++        return arret('hors valorisation opérationnelle')
++    if G(R, 'pari.actif') or G(R, 'actifs.actif') or est_financier(D):
++        return arret('secteur financier, branche Pari ou Actifs')
++    if q['devise']:
++        return arret(q['devise'])
++    if not num(q['ebitda']) or q['ebitda'] <= 0:
++        return arret('EBITDA absent ou non positif')
++    brut = G(D, 'rachat.levier_max_ebitda')
++    profil = G(D, 'lecture.lynch.categorie')
++    levier = vv(brut) if brut is not None else (4 if R.get('socle_dividende') or profil in ('STALWART', 'SLOW_GROWER')
++                                                else 2.5 if profil in ('CYCLIQUE', 'TURNAROUND') else 3.5)
++    if not num(levier) or levier < 0:
++        return arret('levier maximal invalide')
++    out['levier'] = levier
++    trajectoire = G(scs, 'baissier.bpa')
++    base = vv(G(D, 'valo.base_normalisee'))
++    metrique = str(vv(G(D, 'valo.metrique')) or 'BPA').upper()
++    if not (isinstance(trajectoire, list) and len(trajectoire) == 4 and all(num(v) for v in trajectoire)
++            and num(base) and base > 0 and metrique in ('BPA', 'EPS')):
++        return arret('BPA normalisé ou scénario baissier incomplet')
++    if not all(num(q[k]) for k in ('fcf', 'dette', 'actions', 'fx')):
++        return arret('FCF, dette, actions diluées ou change à documenter')
++
++    avant, dernier = trajectoire[-2:]
++    an5 = dernier * (dernier / avant) if avant > 0 and dernier > 0 else dernier + (dernier - avant)
++    try:
++        fcf = [q['fcf'] * (v / base) for v in [*trajectoire, an5]]
++        solution, raison = _offre_bissection(q['ebitda'], fcf, an5 / base, levier)
++    except ArithmeticError:
++        return arret('trajectoire hors limites')
++    if solution is None:
++        return arret(raison)
++    ev0, dette0, multiple = solution
++    offre = (ev0 - q['dette']) / q['actions'] / q['fx']
++    if not num(offre) or offre <= 0:
++        return arret('aucune offre positive pour les actionnaires')
++    cours = vv(G(D, 'meta.cours'))
++    cours = cours if num(cours) and cours > 0 and not G(R, 'action.cours_invalide') else None
++    cap = R.get('cap_cours')
++    pire = cours * cap / 100 if num(cours) and num(cap) else None
++    ratio = offre / pire if num(pire) and pire > 0 else None
++    lecture = None
++    if num(ratio):
++        if ratio >= 1:
++            lecture = 'Un acheteur interviendrait avant ton pire scénario : plancher renforcé.'
++        elif ratio >= .70:
++            lecture = 'Plancher cohérent avec le baissier.'
++        else:
++            lecture = 'Ton baissier est plus généreux que ce qu’un acheteur paierait : baissier à relire.'
++    out.update(statut='ok', offre_action=offre, ev0_meur=ev0, mise_pct=100 * (1 - dette0 / ev0),
++               tri=100 * (multiple ** (1 / RACHAT_HORIZON) - 1), cours=cours, prix_au_pire=pire,
++               ecart_cours_pct=100 * (offre / cours - 1) if cours else None, ratio_prix_au_pire=ratio, lecture=lecture)
++    return out
++
++
++def anr_sectoriel(D, R):
++    """ANR par titre au stress actuel avant décote de holding."""
++    P = R.get('actifs') or {}
++    s = G(P, 'sc_sectoriels.stress_actuel')
++    actions = vv(G(D, 'actif.sectoriel.actions_diluees_m'))
++    if not (s and num(actions) and actions > 0):
++        return None
++    d = s.get('donnees') or {}
++    t = P.get('type')
++    if t == 'HOLDING' and num(d.get('participations_m')):
++        brut = d['participations_m']
++    elif t == 'FONCIÈRE' and num(d.get('loyers_nets_m')) and num(d.get('taux_capitalisation_pct')) and d['taux_capitalisation_pct'] > 0:
++        brut = d['loyers_nets_m'] / (d['taux_capitalisation_pct'] / 100)
++    elif t == 'ARMATEUR' and num(d.get('flotte_m')):
++        brut = d['flotte_m'] + (d.get('autres_actifs_m') or 0)
++    else:
++        return None
++    return max(0.0, brut - (s.get('dette_nette_m') or 0) - (s.get('autres_passifs_m') or 0)) / actions
++
++
++def _revision_bpa_3m(D):
++    rv = G(D, 'signaux.revisions_bpa')
++    rv = rv if isinstance(rv, dict) else {}
++    pct = _nb(rv.get('revision_pct'))
++    if not num(pct):
++        c0, c1 = _nb(rv.get('consensus_3m')), _nb(rv.get('consensus'))
++        pct = 100.0 * (c1 / c0 - 1.0) if (num(c0) and num(c1) and c0 > 0) else None
++    return pct, rv
++
++
++def _tuile_v277(id_, theme, label, valeur, unite, niveau, note, source, **details):
++    return dict(id=id_, theme=theme, label=label, valeur=valeur if num(valeur) else None, unite=unite,
++                niveau=niveau if num(valeur) else 'gris', note=note, source=source, **details)
++
++
++def _borne_v277(x, bas, haut):
++    return ('vert' if x >= haut else 'jaune' if x >= bas else 'rouge') if num(x) else 'gris'
++
++
++def _qualite_v277(D, R, branche):
++    label = 'ROE − coût des fonds propres' if branche == 'finance' else 'ROIC − WACC'
++    rent = R.get('rentab') or {}
++    cout = rent.get('wacc')
++    evaluation = _date_complete(G(D, 'meta.date_eval'))
++    valeurs = {}
++    for a, v in zip(rent.get('annees') or [], rent.get('vals') or []):
++        annee = _annee(a)
++        cloture = _date_complete(a)
++        est_projete = bool(re.search(r'\d{4}\s*[eE]\b', str(a)))
++        if annee and num(v) and evaluation and not est_projete and (cloture <= evaluation if cloture else annee < evaluation.year):
++            valeurs[annee] = v
++    derniere = max(valeurs, default=0)
++    cinq = [valeurs.get(a) for a in range(derniere - 4, derniere + 1)]
++    x = None
++    note = 'Cinq exercices et coût du capital requis'
++    if branche in ('pari', 'actifs'):
++        note = 'n.a. · rentabilité opérationnelle non applicable'
++    elif rent.get('metrique') != ('ROE' if branche == 'finance' else 'ROIC'):
++        note = 'Série de rentabilité comparable non renseignée'
++    elif all(num(v) for v in cinq) and num(cout):
++        x = stx.median(cinq) - cout
++        note = 'Au-dessus du coût du capital' if x >= 0 else 'Sous le coût du capital'
++    extra = 'ROIC sur peu de capital : voir plus bas' if num(x) and branche != 'finance' and G(R, 'capital.intensite') in CAPITAL_LEGER else ''
++    return _tuile_v277('rentabilite', 'Qualité', label, x, 'pts', _borne_v277(x, 0, 5), note,
++                       'rentabilite.roic / rentabilite.wacc', detail=extra)
++
++
++def _cash_v277(D, R, q, branche):
++    if branche == 'pari':
++        p = R.get('pari') or {}
++        tn, burn = (vv(G(D, 'pari.' + k)) for k in ('tresorerie_nette_m', 'consommation_cash_m'))
++        x = max(0, tn) / burn if num(tn) and num(burn) and burn > 0 else None
++        genere = next((t[3] for t in (p.get('portes') or []) if t[0] == 'Trésorerie'), '') == 'génère du cash'
++        return _tuile_v277('cash', 'Cash', 'Années de trésorerie', x, 'ans', _borne_v277(x, 1, PARI_RUNWAY_MIN),
++                           'Consommation annuelle actuelle' if num(x) else 'Génère du cash' if genere else 'Trésorerie ou consommation non renseignée',
++                           'pari.tresorerie_nette_m / pari.consommation_cash_m', texte='Génère du cash' if genere else '')
++    if branche == 'finance':
++        dist, rachats = (vv(G(D, 'quanti.' + k)) for k in ('dividendes_meur', 'rachats_nets_meur'))
++        x = 100 * (dist + rachats) / q['cap'] if not q['devise'] and num(dist) and dist >= 0 and num(rachats) and num(q['cap']) else None
++        return _tuile_v277('cash', 'Cash', 'Rendement distribué', x, '%', 'gris',
++                           q['devise'] or ('Dividendes et rachats nets' if num(x) else 'Distributions ou capitalisation non renseignées'),
++                           'quanti.dividendes_meur / quanti.rachats_nets_meur / meta.capitalisation_meur')
++    src = (q['origine_fcf'] or 'quanti.fcf_normalise_meur') + ' · quanti.sbc_meur · ' + q['origine_dette']
++    x = 100 * (q['fcf'] - q['sbc']) / q['ev'] if not q['devise'] and all(num(q[k]) for k in ('fcf', 'sbc', 'ev')) else None
++    gc, tx = R.get('gc'), R.get('tx')
++    ecart = x + gc - tx if all(num(v) for v in (x, gc, tx)) else None
++    detail = 'Cash libre historique normalisé sur EV. La Visite projette le cash libre par action au cours.'
++    if num(x) and q['fcf'] > 0 and q['sbc'] > .10 * q['fcf']:
++        detail += ' Dont SBC : %s %% du FCF.' % fr(100 * q['sbc'] / q['fcf'], 1)
++    niveau = ('vert' if ecart >= 0 else 'jaune' if ecart > -3 else 'rouge') if num(ecart) else 'gris'
++    return _tuile_v277('cash', 'Cash', 'Rendement FCF sur EV', x, '%', niveau,
++                       q['devise'] or ('Cash net de SBC, sur EV' if num(x) else 'FCF, SBC ou EV non renseigné'),
++                       src, detail=detail)
++
++
++def _risque_v277(q, branche):
++    if branche == 'finance':
++        return _tuile_v277('dette', 'Risque', 'Solvabilité réglementaire', None, '', 'gris',
++                           'Solvabilité réglementaire : voir dossier', 'profil.financier', texte='n.a.')
++    x = q['dette'] / q['ebitda'] if not q['devise'] and num(q['dette']) and num(q['ebitda']) and q['ebitda'] > 0 else None
++    niveau = ('vert' if x < 1.5 else 'jaune' if x <= 3 else 'rouge') if num(x) else 'gris'
++    note = q['devise'] or ('Dette rapportée à l’EBITDA normalisé' if num(x) else 'Dette nette ou EBITDA non renseigné')
++    return _tuile_v277('dette', 'Risque', 'Dette nette / EBITDA', x, '×', niveau, note,
++                       q['origine_dette'] + ' / quanti.ebitda_meur', texte='Trésorerie nette' if num(x) and x < 0 else '')
++
++
++def _prix_v277(D, R, q, branche):
++    if branche == 'actifs':
++        label = 'Cours / ANR'
++        valeur, diviseur = vv(G(D, 'meta.cours')), anr_sectoriel(D, R)
++        disponible = not G(R, 'action.cours_invalide')
++        source = 'actif.sectoriel.stress_actuel'
++        note = 'ANR par titre avant décote de holding'
++    elif branche == 'finance':
++        label = 'Cours / valeur comptable tangible'
++        valeur, diviseur = q['cap'], vv(G(D, 'quanti.actif_net_tangible_meur'))
++        disponible = not q['devise']
++        source = 'meta.capitalisation_meur / quanti.actif_net_tangible_meur'
++        note = 'Valeur comptable tangible, par titre'
++    elif branche == 'pari':
++        label = 'EV / CA'
++        ca, fx = vv(G(D, 'pari.ca_ttm_m')), q['fx']
++        valeur, diviseur = q['ev'], ca * fx if num(ca) and num(fx) else None
++        disponible = not q['devise']
++        source = 'EV / pari.ca_ttm_m en EUR'
++        note = 'CA des douze derniers mois'
++    else:
++        label = 'EV / EBIT'
++        valeur, diviseur = q['ev'], q['ebit']
++        disponible = not q['devise']
++        source = 'EV / quanti.ebit_meur'
++        note = 'EV ou résultat opérationnel non disponible'
++    x = valeur / diviseur if disponible and num(valeur) and valeur > 0 and num(diviseur) and diviseur > 0 else None
++    niveau, detail = 'gris', ''
++    if num(x) and label == 'EV / EBIT':
++        med = vv(G(D, 'quanti.ev_ebit_mediane_5ans'))
++        if num(med) and med > 0:
++            niveau = 'vert' if x <= .9 * med else 'jaune' if x <= 1.1 * med else 'rouge'
++            note = 'Médiane 5 ans : %s×' % fr(med, 1)
++            detail = 'Écart à la médiane : %s %%.' % fr(100 * (x / med - 1), 1, True)
++        else:
++            niveau = 'vert' if x < 15 else 'jaune' if x <= 25 else 'rouge'
++            note = 'Repère absolu, pas d’historique'
++    elif not num(x):
++        note = (q['devise'] if branche != 'actifs' else '') or 'Numérateur ou dénominateur non disponible'
++    return _tuile_v277('prix', 'Prix', label, x, '×', niveau, note, source, detail=detail)
++
++
++def _croissance_v277(D, R, branche):
++    metrique, label = {
++        'finance': ('VCT_PAR_ACTION', 'Croissance de la valeur tangible/action'),
++        'pari': ('CA', 'Croissance du CA'),
++        'actifs': ('ANR_PAR_ACTION', 'Croissance de l’ANR/action'),
++    }.get(branche, ('BPA', 'Croissance normalisée'))
++    declaree = G(D, 'quanti.croissance_5ans_metrique')
++    declaree = declaree.strip().upper() if isinstance(declaree, str) else ''
++    x = vv(G(D, 'quanti.croissance_5ans_pct')) if declaree == metrique else None
++    if branche == 'pari':
++        central = vv(G(D, 'pari.croissance_ca_centrale_pct'))
++    elif branche in ('finance', 'actifs'):
++        central = None  # le central BPA ne mesure ni la valeur tangible, ni l’ANR.
++    else:
++        central = R.get('gc') if str(vv(G(D, 'valo.metrique')) or 'BPA').upper() in ('BPA', 'EPS') else None
++    rev, _ = _revision_bpa_3m(D)
++    fleche = ('↑' if rev > 2 + 1e-9 else '↓' if rev < -2 - 1e-9 else '→') if num(rev) else ''
++    note = ('Rythme passé de %s' % {'VCT_PAR_ACTION': 'valeur tangible', 'ANR_PAR_ACTION': 'l’ANR', 'BPA': 'BPA', 'CA': 'CA'}[metrique]
++            if num(x) else 'Croissance 5 ans à documenter')
++    detail = 'Passé 5 ans %s → central %s.' % (fr(x, 1, True) + ' %' if num(x) else 'n.d.',
++                                               fr(central, 1, True) + ' %' if num(central) else 'n.d.')
++    if num(x) and num(central) and central > x + 5:
++        detail += ' Central au-dessus du passé : à justifier.'
++    return _tuile_v277('croissance', 'Croissance', label, x, '%/an', _borne_v277(x, 5, 10), note,
++                       'quanti.croissance_5ans_pct · signaux.revisions_bpa', detail=detail,
++                       revision_pct=rev if num(rev) else None, revision=fleche)
++
++
++def calc_lectures_v277(D, R):
++    """Exécuté après la décision, le prix et la ligne TRI."""
++    q = _quanti_v277(D, R)
++    offre = calc_rachat(D, R, G(D, 'valo.scenarios'), q)
++    if isinstance(R.get('baissier'), dict):
++        texte = offre.get('lecture') or offre.get('motif') or 'prix au pire non disponible'
++        R['baissier']['tests'].append(('Offre de rachat théorique', None, texte))
++    branche = ('actifs' if G(R, 'actifs.actif') else 'pari' if G(R, 'pari.actif') else 'finance' if est_financier(D) else 'A')
++    if R.get('exclusion') or R.get('assurance_or'):
++        R['chiffres_cles'] = [_tuile_v277(k, t, lab, None, '', 'gris', 'n.a. · hors valorisation opérationnelle', '')
++                              for k, t, lab in (('rentabilite', 'Qualité', 'ROIC − WACC'), ('cash', 'Cash', 'Rendement FCF sur EV'),
++                                                ('dette', 'Risque', 'Dette nette / EBITDA'), ('prix', 'Prix', 'EV / EBIT'),
++                                                ('croissance', 'Croissance', 'Croissance normalisée'))]
++    else:
++        R['chiffres_cles'] = [_qualite_v277(D, R, branche), _cash_v277(D, R, q, branche),
++                             _risque_v277(q, branche), _prix_v277(D, R, q, branche), _croissance_v277(D, R, branche)]
+ 
+ 
+ def traiter_dossier(D, src, pf_chemin=None):
+@@ -11092,6 +11502,7 @@
+         warn('Th\u00e8se : %s mots / %s phrases \u2014 format 3 \u00e0 4 phrases, 80 mots au plus.' % (nbm, nbp))
+     R['nico'] = ligne_nico(D, R)
+     portes(D, R)
++    calc_lectures_v277(D, R)
+     return R
+ 
+ 
+--- a/atlas_html.py
++++ b/atlas_html.py
+@@ -200,24 +200,7 @@
+ 
+ 
+ def anr_sectoriel(L):
+-    """ANR par action d'aujourd'hui, avant décote de holding, depuis les données du stress actuel du moteur."""
+-    P = L.R.get('actifs') or {}
+-    s = (P.get('sc_sectoriels') or {}).get('stress_actuel')
+-    actions = L.vv(L.G(L.D, 'actif.sectoriel.actions_diluees_m'))
+-    if not (s and L.num(actions) and actions > 0):
+-        return None
+-    d = s.get('donnees') or {}
+-    t = P.get('type')
+-    dette, senior = s.get('dette_nette_m') or 0, s.get('autres_passifs_m') or 0
+-    if t == 'HOLDING' and L.num(d.get('participations_m')):
+-        brut = d['participations_m']
+-    elif t == 'FONCIÈRE' and L.num(d.get('loyers_nets_m')) and L.num(d.get('taux_capitalisation_pct')) and d['taux_capitalisation_pct'] > 0:
+-        brut = d['loyers_nets_m'] / (d['taux_capitalisation_pct'] / 100)
+-    elif t == 'ARMATEUR' and L.num(d.get('flotte_m')):
+-        brut = d['flotte_m'] + (d.get('autres_actifs_m') or 0)
+-    else:
+-        return None
+-    return max(0.0, brut - dette - senior) / actions
++    return L.E.anr_sectoriel(L.D, L.R)
+ 
+ 
+ # ------------------------------------------------------------------ petits graphiques SVG
+@@ -514,7 +497,7 @@
+             continue
+         vus.add(cle)
+         res.append((lab, val, note))
+-    return res[:6]
++    return res
+ 
+ 
+ def bloc_resultats(L):
+@@ -544,13 +527,109 @@
+     return '<h3>%s</h3><div class="pastilles">%s</div>%s' % (tete, ''.join(cards), pied)
+ 
+ 
+-def bloc_qualite(b, L):
++def alias_chiffres_cles(R):
++    labels = [item['label'] for item in R.get('chiffres_cles', [])]
++    aliases = {'ROIC − WACC': ('ROIC',), 'ROE − coût des fonds propres': ('ROE',)}
++    return [*labels, *(alias for label in labels for alias in aliases.get(label, ()))]
++
++
++def bloc_chiffres_cles(L):
++    tuiles = []
++    for item in L.R.get('chiffres_cles', []):
++        niveau = item['niveau']
++        valeur = item.get('texte') or ('%s %s' % (L.fr(item['valeur'], 1, item['unite'] == 'pts'), item['unite'])
++                                       if L.num(item['valeur']) else 'n.d.')
++        revision = item.get('revision')
++        sous = ''
++        if item['id'] == 'croissance':
++            sous = '<small class="v277-revision%s">%s</small>' % (
++                '' if revision else ' na',
++                L.esc('%s Révisions BPA 3 mois : %s %%' % (revision, L.fr(item['revision_pct'], 1, True))
++                      if revision else 'Révisions BPA 3 mois : n.d.'))
++        detail = '<small class="v277-detail">%s</small>' % L.esc(item['detail']) if item.get('detail') and (
++            L.num(item['valeur']) or item['id'] == 'croissance') else ''
++        tuiles.append(
++            '<div class="v277-tuile" data-chiffre="%s" data-niveau="%s" title="%s">'
++            '<span class="v277-theme"><i aria-label="%s"></i>%s</span><span class="v277-label">%s</span>'
++            '<strong>%s</strong><small class="v277-note">%s</small>%s%s</div>' % (
++                L.esc(item['id']), L.esc(niveau), L.esc(item['source']), L.esc(niveau), L.esc(item['theme']),
++                L.esc(item['label']), L.esc(valeur), L.esc(item['note']), sous, detail))
++    return '<section class="v277-chiffres"><h3>🔢 Les 5 chiffres clés</h3><div class="v277-grille">%s</div></section>' % ''.join(tuiles)
++
++
++def bloc_rachat(L):
++    r = L.R.get('rachat') or {}
++    titre = '<h3>🏦 Offre de rachat théorique</h3>'
++    mention = '<small>Repère de lecture : ne modifie ni le prix d’achat, ni le capital préservé.</small>'
++    if r.get('statut') != 'ok':
++        motif = r.get('motif') or 'données non renseignées'
++        statut = 'n.a.' if motif in ('hors valorisation opérationnelle', 'secteur financier, branche Pari ou Actifs') else 'n.d.'
++        return '<section class="v277-rachat" aria-label="Offre de rachat théorique">%s<p>%s · %s</p>%s</section>' % (
++            titre, statut, L.esc(motif), mention)
++    repere = [('pire', 'Prix au pire', r.get('prix_au_pire')), ('offre', 'Offre théorique', r['offre_action']),
++              ('cours', 'Cours', r.get('cours'))]
++    valeurs = [v for _, _, v in repere if L.num(v)]
++    lo, hi = min(valeurs), max(valeurs)
++    pas = hi - lo
++    points = ''.join('<i class="v277-point %s" style="left:%.2f%%" title="%s"></i>' % (
++        classe, 50.0 if pas == 0 else 7 + 86 * (v - lo) / pas, L.esc(label)) for classe, label, v in repere if L.num(v))
++    legende = ''.join('<span class="%s">%s <b>%s</b></span>' % (classe, L.esc(label), L.montant(v)) for classe, label, v in repere)
++    acheteur = r['acheteur']
++    badge = {'vert': 'Plausible', 'jaune': 'Incertain', 'rouge': 'Peu probable'}
++    lecture = '<p class="v277-lecture">%s</p>' % L.esc(r['lecture']) if r.get('lecture') else ''
++    ecart = ' · %s face au cours' % L.pct(r['ecart_cours_pct'], 1, True) if L.num(r.get('ecart_cours_pct')) else ''
++    return (
++        '<section class="v277-rachat" aria-label="Offre de rachat théorique">%s'
++        '<p class="v277-offre"><b>%s</b><span>%s</span></p>'
++        '<div class="v277-reglette" aria-hidden="true">%s</div><div class="v277-reperes">%s</div>%s'
++        '<p class="v277-acheteur" data-niveau="%s"><i></i><b>Acheteur %s</b> · %s</p>'
++        '<p class="v277-hypotheses">Levier maximal %s× EBITDA · mise %s %% · TRI %s/an · %s ans · '
++        'sortie au multiple d’entrée · bénéfices du baissier.</p>%s</section>' % (
++            titre, L.montant(r['offre_action']), ecart, points, legende, lecture, L.esc(acheteur['niveau']),
++            badge[acheteur['niveau']].lower(), L.esc(' · '.join(acheteur['motifs'])), L.fr(r['levier'], 1),
++            L.fr(r['mise_pct'], 1), L.pct(r['tri'], 1), L.E.RACHAT_HORIZON, mention))
++
++
++CSS_V277 = """
++.v277-chiffres { margin: 12px 0 16px; }
++.v277-grille { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:.45rem; }
++.v277-tuile { min-width:0; padding:.55rem .5rem; background:var(--theme-fond); border:1px solid var(--line); border-radius:10px; }
++.v277-theme, .v277-label, .v277-note, .v277-detail, .v277-revision { display:block; }
++.v277-theme { color:var(--theme-accent); font-weight:700; font-size:.72rem; }
++.v277-label { font-weight:650; font-size:.74rem; line-height:1.25; margin:.35rem 0; overflow-wrap:anywhere; }
++.v277-tuile strong { display:block; font-size:1rem; line-height:1.25; overflow-wrap:anywhere; }
++.v277-note,.v277-revision,.v277-detail { font-size:.68rem; color:var(--dim); line-height:1.3; margin-top:.3rem; }
++.v277-tuile i,.v277-acheteur i { display:inline-block; width:.52rem; height:.52rem; border-radius:50%; background:var(--signal-v277,#79868a); margin-right:.32rem; }
++[data-niveau="vert"] { --signal-v277:#288253; }
++[data-niveau="jaune"] { --signal-v277:#a06a16; }
++[data-niveau="rouge"] { --signal-v277:#b14949; }
++.v277-rachat { margin:12px 0; padding:13px 14px; border:1px solid var(--line); border-radius:11px; background:var(--theme-fond); }
++.v277-rachat h3 { margin-top:0; }
++.v277-rachat p { font-size:12px; }
++.v277-rachat > small,.v277-hypotheses { display:block; color:var(--dim); margin-top:.45rem; font-size:.68rem; }
++.v277-offre { display:flex; flex-wrap:wrap; gap:.3rem; align-items:baseline; }
++.v277-offre b { font-size:1.42rem; color:var(--theme-accent); }
++.v277-reglette { position:relative; height:.28rem; border-radius:1rem; background:var(--line); margin:.7rem 0; }
++.v277-point { position:absolute; top:-.23rem; width:.68rem; height:.68rem; transform:translateX(-50%); border:1px solid white; border-radius:50%; background:#59616b; }
++.v277-point.offre { background:var(--theme-accent); z-index:1; }
++.v277-point.pire { background:#b14949; }
++.v277-reperes { display:flex; flex-wrap:wrap; gap:.3rem .75rem; font-size:10px; color:var(--dim); margin-bottom:.35rem; }
++.v277-reperes .offre { color:var(--theme-accent); }
++.v277-lecture,.v277-acheteur { margin-top:.5rem; }
++@media (max-width:1150px) { .v277-grille { grid-template-columns:repeat(3,minmax(0,1fr)); } }
++@media (max-width:500px) { .v277-grille { grid-template-columns:repeat(2,minmax(0,1fr)); } }
++"""
++
++
++def bloc_qualite(b, L, noms_bandeau):
+     R, G = L.R, L.G
+     q = R.get('q') or {}
+     pil = q.get('pil') or {}
+     faible = min(((v.get('pct'), v.get('lab')) for v in pil.values() if L.num(v.get('pct'))), default=None)
+     intro = ('<b>Qualité %s</b>%s' % (L.pct(q.get('Q'), 0), (' · point faible : %s (%s)' % (L.esc(faible[1]).lower(), L.pct(faible[0], 0))) if faible else '')) if L.num(q.get('Q')) else 'Note de qualité non calculée.'
+-    rows = ratios_lynch(b, L)
++    noms = {v.casefold() for v in noms_bandeau}
++    rows = [r for r in ratios_lynch(b, L) if r[0].casefold() not in noms
++            and not (r[0].endswith(' médian') and r[0].removesuffix(' médian').casefold() in noms)]
+     html = ''.join('<div class="ratio"><span>%s<small>%s</small></span><strong%s>%s</strong></div>' % (
+         L.esc(l), L.esc(n), ' class="na"' if v == 'n.d.' else '', v) for l, v, n in rows)
+     vig = ''
+@@ -560,7 +639,7 @@
+             break
+     cat = LYNCH.get(G(L.D, 'lecture.lynch.categorie'), 'catégorie non classée')
+     return ('<article class="card quality" id="qualite"><h2>Qualité</h2><p class="intro">%s</p>'
+-            '<p class="kpi-tag">Trois ratios pour une société « %s »%s</p><div class="ratio-list">%s</div>%s</article>' % (
++            '<p class="kpi-tag">En plus, pour une société « %s »%s</p><div class="ratio-list">%s</div>%s</article>' % (
+                 intro, L.esc(cat.lower()), ' · branche pari' if b == 'pari' else ' · branche Actifs' if b == 'actifs' else '', html, vig)), [r[0] for r in rows]
+ 
+ 
+@@ -606,8 +685,8 @@
+ def bloc_quanti(b, L, deja):
+     rows = ratios_quanti(b, L, deja)
+     body = ''.join('<tr><td>%s<small>%s</small></td><td%s>%s</td></tr>' % (L.esc(l), L.esc(n), ' class="na"' if v == 'n.d.' else '', v) for l, v, n in rows)
+-    return ('<article class="card quant"><h2>Ratios quantitatifs</h2><p class="intro">Dernier exercice clos · sans doublon avec les ratios Lynch</p>'
+-            '<table><tbody>%s</tbody></table></article>' % body)
++    return ('<article class="card quant"><h2>Ratios quantitatifs</h2>%s<p class="intro">Dernier exercice clos · sans doublon avec les ratios Lynch</p>'
++            '<table><tbody>%s</tbody></table></article>' % (bloc_chiffres_cles(L), body))
+ 
+ 
+ def bloc_bpa_cash(L):
+@@ -803,9 +882,9 @@
+             L.sim_html = L.E.ajustement_prix_html(donnees)
+     sim = ''
+     return ('<article class="card scen-card" id="prix"><div class="price-head"><h2>Prix &amp; scénarios</h2><small>%s</small></div>'
+-            '<div class="pricegrid">%s<div class="market"><h3>Ce que le cours exige</h3>%s</div></div>%s%s%s%s%s</article>') % (
++            '<div class="pricegrid"><div>%s%s</div><div class="market"><h3>Ce que le cours exige</h3>%s</div></div>%s%s%s%s%s</article>') % (
+         'sortie à quatre ans' if b == 'A' else 'sortie à cinq ans' if b in ('pari', 'actifs') else '',
+-        jauge_mm(L), exige or '<p class="na">Lecture indisponible.</p>', table, methode, np_box, cap, sim)
++        jauge_mm(L), bloc_rachat(L), exige or '<p class="na">Lecture indisponible.</p>', table, methode, np_box, cap, sim)
+ 
+ 
+ def deux_kpi(L):
+@@ -944,20 +1023,21 @@
+     palette = '--theme-hero:%s;--theme-accent:%s;--theme-fond:%s' % (encre, accent, fond)
+     va = scenarios_voie_a(L) if b == 'A' else None
+     meta = D.get('meta') or {}
+-    q_html, lynch_labels = bloc_qualite(b, L)
++    noms_bandeau = alias_chiffres_cles(R)
++    q_html, lynch_labels = bloc_qualite(b, L, noms_bandeau)
+     prix_html = bloc_prix(b, L, va)  # prépare aussi le simulateur
+     nav = ''.join('<a href="#%s">%s</a>' % (k, t) for k, t in (('qualite', 'Qualité'), ('croissance', 'Croissance'), ('perle', 'Rendement × confiance'),
+                                                              ('prix', 'Prix'), ('decision', 'Décision'), ('conclusion', 'Conclusion'), ('ligne-tri', 'Ligne TRI')))
+     corps = (bandeau(b, L, image, origine, theme) + tuiles(b, L) + '<nav class="nav">%s</nav>' % nav +
+              '<div class="columns">%s%s</div>' % (q_html, bloc_croissance(b, L)) +
+-             '<div class="columns quant-band">%s%s</div>' % (bloc_quanti(b, L, lynch_labels), bloc_bpa_cash(L)) +
++             '<div class="columns quant-band">%s%s</div>' % (bloc_quanti(b, L, lynch_labels + noms_bandeau), bloc_bpa_cash(L)) +
+              '<div class="evidence" id="perle">%s%s</div>' % (bloc_perle(b, L, va), bloc_confirment(b, L)) +
+              '<div class="lower">%s%s</div>' % (prix_html, bloc_decision(b, L)) +
+              (('<section class="card wide sim-card" id="ajuster">%s</section>' % L.sim_html) if L.sim else '') +
+              '<div class="evidence">%s%s%s</div>' % (bloc_points(L), bloc_conclusion(b, L), bloc_tri(L)) + bloc_sources(L))
+     here = Path(__file__).with_name
+     css = here('atlas_fonts.css').read_text(encoding='utf-8') if here('atlas_fonts.css').is_file() else ''
+-    css += here('atlas.css').read_text(encoding='utf-8') + E.CSS_AJUSTEMENT_PRIX
++    css += here('atlas.css').read_text(encoding='utf-8') + E.CSS_AJUSTEMENT_PRIX + CSS_V277
+     source = json.dumps(E._fini(D.get('_source') or {}), ensure_ascii=False, allow_nan=False).replace('</', '<\\/')
+     scripts = '<script type="application/json" id="nico-source" data-version="%s">%s</script>' % (E.VERSION, source)
+     if L.sim:

@@ -1,0 +1,939 @@
+--- /home/claude/moteur_base/atlas_html.py	2026-11-29 22:04:27.319982223 +0100
++++ atlas_html.py	2026-11-29 22:10:05.027817492 +0100
+@@ -7,6 +7,7 @@
+ """
+ import json
+ import math
++import re
+ from pathlib import Path
+ 
+ from atlas_visuels import THEMES, theme_bandeau, visuel_bandeau
+@@ -20,23 +21,68 @@
+              'SPÉCULATIVE': '⚠️ Watchlist spéculative uniquement', 'RETIRER': '❌ Retirer de la watchlist'}
+ WL_CODES = {'WL': 'CONSERVER', 'SURV': 'SOUS SURVEILLANCE', 'SPEC': 'SPÉCULATIVE', 'OUT': 'RETIRER'}
+ 
++# V27.7.2 · couleur de chaque partie (lecture seule) : on voit d'un coup d'œil si la partie est bonne ou non
++ETATS = {'vert': ('sec-vert', '🟢'), 'jaune': ('sec-jaune', '🟡'), 'orange': ('sec-orange', '🟠'),
++         'rouge': ('sec-rouge', '🔴'), 'gris': ('sec-gris', '⚪')}
++
++
++def ouvrir_section(classes, ident, titre, niveau, texte, balise='article'):
++    cls, ico = ETATS.get(niveau, ETATS['gris'])
++    ident_attr = ' id="%s"' % ident if ident else ''
++    return ('<%s class="%s %s"%s><h2>%s <span class="etat">%s %s</span></h2>' % (
++        balise, classes, cls, ident_attr, titre, ico, texte))
++
++
++def niveau_rendement(ret, tx):
++    if not (isinstance(ret, (int, float)) and isinstance(tx, (int, float))):
++        return 'gris'
++    return 'vert' if ret >= tx else 'jaune' if ret >= tx - 5 else 'orange' if ret >= tx - 10 else 'rouge'
++
++
++def couleur_degrade(s):
++    """s de 0 à 1 : rouge vif → orange → jaune → vert → vert fluo."""
++    s = max(0.0, min(1.0, s))
++    pts = [(0, (215, 38, 61)), (.3, (240, 128, 36)), (.52, (245, 210, 63)), (.78, (63, 191, 106)), (1, (57, 255, 20))]
++    for (a, ca), (b, cb) in zip(pts, pts[1:]):
++        if s <= b:
++            t = (s - a) / (b - a)
++            return '#%02x%02x%02x' % tuple(round(x + (y - x) * t) for x, y in zip(ca, cb))
++    return '#39ff14'
++
++
++def sans_zero(s):
++    """V27.7.2 (demande de Nico) : jamais de « ,0 » inutile — 21,0 % → 21 %, 7,00× → 7×, 2,50 → 2,5."""
++    s = str(s)
++    if re.search(r',\d+$', s):
++        s = re.sub(r'0+$', '', s).rstrip(',')
++    return s
++
++
++def sans_zero_monnaie(s):
++    s = str(s)
++    return s[:-3] if s.endswith(',00') else s
++
+ 
+ class Lecteur:
+     """Petits raccourcis sur le module moteur."""
+ 
+     def __init__(self, E, D, R):
+         self.E, self.D, self.R = E, D, R
+-        self.G, self.num, self.esc, self.fr, self.vv = E.G, E.num, E.esc, E.fr, E.vv
++        self.G, self.num, self.esc, self.vv = E.G, E.num, E.esc, E.vv
++        self._fr = E.fr
+         self.dev = E.G(D, 'meta.devise') or ''
+ 
++    def fr(self, x, d=1, signe=False):
++        return sans_zero(self._fr(x, d, signe))
++
+     def lvl(self, x):
+         return LV.get(x, 'lvgris') if x != 'gris' else 'lvgris'
+ 
+     def prix(self, p):
+-        return (self.E.fplafond(p, self.dev) + ' ' + self.esc(self.dev)) if self.num(p) and p > 0 else 'n.d.'
++        return (sans_zero_monnaie(self.E.fplafond(p, self.dev)) + ' ' + self.esc(self.dev)) if self.num(p) and p > 0 else 'n.d.'
+ 
+     def montant(self, p, d=2):
+-        return (self.fr(p, d) + ' ' + self.esc(self.dev)) if self.num(p) else 'n.d.'
++        return (sans_zero_monnaie(self._fr(p, d)) + ' ' + self.esc(self.dev)) if self.num(p) else 'n.d.'
+ 
+     def pct(self, x, d=1, signe=False):
+         return (self.fr(x, d, signe) + ' %') if self.num(x) else 'n.d.'
+@@ -62,7 +108,7 @@
+ 
+ 
+ def taxe_pct(L, v):
+-    return L.fr(100 * v, 4).rstrip('0').rstrip(',') + ' %'
++    return L.fr(100 * v, 4) + ' %'
+ 
+ 
+ def scenarios_extractifs(L):
+@@ -162,7 +208,7 @@
+             return None
+         rows.append(dict(nom=nom, titre=titre, poids=sc.get('poids', E.POIDS_DEF[nom]), bpa=bpa,
+                          multiple=sc.get('multiple'), sortie=sortie, tri=t))
+-    poids = '/'.join(L.fr(100 * r['poids'], 4).rstrip('0').rstrip(',') for r in rows)
++    poids = '/'.join(L.fr(100 * r['poids'], 4) for r in rows)
+     flux_label = 'les flux pondérés ' + poids
+     tc, tp = R.get('tri_central'), R.get('tri_pondere')
+     methode_rdt = None
+@@ -234,11 +280,11 @@
+         v = lo + k * pas
+         y = Y(v)
+         out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#e1e8dd"/>' % (left - 4, W - right, y, y))
+-        out.append('<text x="%d" y="%.1f" font-size="11" fill="#52665e" text-anchor="end">%s</text>' % (left - 7, y + 4, L.fr(v, 2)))
++        out.append('<text x="%d" y="%.1f" font-size="13" fill="#52665e" text-anchor="end">%s</text>' % (left - 7, y + 4, L.fr(v, 2)))
+     if lo < 0 < hi:
+         out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#9aa59e"/>' % (left, W - right, Y(0), Y(0)))
+     for i, lab in enumerate(labels):
+-        out.append('<text x="%.1f" y="%d" font-size="11" fill="#52665e" text-anchor="middle">%s</text>' % (X(i), h - 8, L.esc(lab)))
++        out.append('<text x="%.1f" y="%d" font-size="13" fill="#52665e" text-anchor="middle">%s</text>' % (X(i), h - 8, L.esc(lab)))
+     for nom, coul, vals, dash_from in series:
+         segs, cur = [], []
+         for i, v in enumerate(vals):
+@@ -263,7 +309,100 @@
+     return ''.join(out)
+ 
+ 
++def svg_bpa_tendance(labels, vals, nh, L, h=260):
++    """V27.7.2 · BPA : chaque segment est vert si le BPA monte, rouge s'il baisse ; variation affichée au-dessus de chaque point."""
++    W, left, right, top, bottom = 680, 52, 18, 34, 32
++    pts = [(i, v) for i, v in enumerate(vals) if L.num(v)]
++    if len(pts) < 2:
++        return '<p class="na">Série du BPA non renseignée : aucun point n’est dessiné.</p>'
++    lo, hi = _echelle([v for _, v in pts], .22, .3)
++    n = len(labels)
++    X = lambda i: left + (i * (W - left - right) / max(1, n - 1))
++    Y = lambda v: top + (hi - v) / (hi - lo) * (h - top - bottom)
++    o = ['<svg class="chart-svg" viewBox="0 0 %d %d" role="img" aria-label="BPA publié et projeté">' % (W, h)]
++    if nh and nh < n:
++        x0 = X(nh - 1)
++        o.append('<rect x="%.1f" y="%d" width="%.1f" height="%d" fill="#eef1f7"/>' % (x0, top - 10, W - right - x0, h - top - bottom + 10))
++        o.append('<text x="%.1f" y="%d" font-size="13" fill="#5b6478" text-anchor="end">projection du scénario central</text>' % (W - right - 4, top - 16))
++    pas = (hi - lo) / 4
++    for k in range(5):
++        v = lo + k * pas
++        o.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#e1e8dd"/>' % (left - 4, W - right, Y(v), Y(v)))
++        o.append('<text x="%d" y="%.1f" font-size="13" fill="#52665e" text-anchor="end">%s</text>' % (left - 7, Y(v) + 4, L.fr(v, 2)))
++    if lo < 0 < hi:
++        o.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#9aa59e"/>' % (left, W - right, Y(0), Y(0)))
++    for i, lab in enumerate(labels):
++        o.append('<text x="%.1f" y="%d" font-size="13" fill="#52665e" text-anchor="middle">%s</text>' % (X(i), h - 8, L.esc(lab)))
++    for (i0, v0), (i1, v1) in zip(pts, pts[1:]):
++        coul = '#16a34a' if v1 >= v0 else '#dc2626'
++        dash = ' stroke-dasharray="7 5"' if nh and i1 >= nh else ''
++        o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="4" stroke-linecap="round"%s/>' % (
++            X(i0), Y(v0), X(i1), Y(v1), coul, dash))
++    prev = None
++    for i, v in pts:
++        coul = '#7c4fc9'
++        o.append('<circle cx="%.1f" cy="%.1f" r="5" fill="%s" stroke="#fff" stroke-width="2"><title>BPA %s : %s</title></circle>' % (
++            X(i), Y(v), coul, L.esc(labels[i]), L.fr(v, 2)))
++        if prev is not None and prev > 0:
++            var = 100 * (v / prev - 1)
++            c = '#15803d' if var >= 0 else '#b91c1c'
++            o.append('<text x="%.1f" y="%.1f" font-size="13" font-weight="800" fill="%s" text-anchor="middle" paint-order="stroke" stroke="#fffefa" stroke-width="4">%s %%</text>' % (
++                X(i) + (14 if var < 0 else 0), Y(v) + 22 if var < 0 else Y(v) - 12, c, L.fr(var, 0, True)))
++        prev = v
++    o.append('</svg>')
++    return ''.join(o)
++
++
+ def svg_perle(L, ret, tx, conf, ret_pa, montrer_cercle):
++    """V27.7.2 · carte en dégradé du rouge vif (fragile) au vert fluo (perle), point du jour bien visible."""
++    W, h, left, right, top, bottom = 680, 330, 52, 18, 26, 46
++    if not (L.num(tx) and L.num(conf)):
++        return '<p class="na">Carte indisponible : %s.</p>' % ('indice de confiance non calculé' if not L.num(conf) else 'taux exigé non calculé')
++    vals = [v for v in (ret, tx, ret_pa if montrer_cercle else None) if L.num(v)]
++    lo = math.floor((min(vals + [tx - 10]) - 3) / 5) * 5
++    hi = math.ceil((max(vals + [tx + 5]) + 4) / 5) * 5
++    X = lambda c: left + (min(95, max(30, c)) - 30) / 65 * (W - left - right)
++    Y = lambda v: top + (hi - min(hi, max(lo, v))) / (hi - lo) * (h - top - bottom)
++    o = ['<svg class="chart-svg pearl-chart-svg" viewBox="0 0 %d %d" role="img" aria-label="Rendement net et indice de confiance">' % (W, h)]
++    nx, ny = 26, 16
++    cw, ch = (W - left - right) / nx, (h - top - bottom) / ny
++    for gx in range(nx):
++        for gy in range(ny):
++            c = 30 + (gx + .5) / nx * 65
++            r = hi - (gy + .5) / ny * (hi - lo)
++            sc = .5 * max(0, min(1, (c - 30) / 50)) + .5 * max(0, min(1, (r - (tx - 10)) / 15))
++            o.append('<rect x="%.1f" y="%.1f" width="%.2f" height="%.2f" fill="%s" fill-opacity=".55"/>' % (
++                left + gx * cw, top + gy * ch, cw + .4, ch + .4, couleur_degrade(sc)))
++    yt, x80, x65 = Y(tx), X(80), X(65)
++    o.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="#3b2f12" stroke-width="2" stroke-dasharray="6 4"/>' % (left, W - right, yt, yt))
++    for xx in (x65, x80):
++        o.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" stroke="#2f3b35" stroke-opacity=".5" stroke-dasharray="4 4"/>' % (xx, xx, top, h - bottom))
++    o.append('<text x="%d" y="%.1f" font-size="13" font-weight="700" text-anchor="end" fill="#3b2f12">%s %%</text>' % (left - 5, yt + 4, L.fr(tx, 0)))
++    o.append('<text x="%d" y="16" font-size="13" fill="#52665e">Rendement net annuel estimé · ligne pointillée = ton taux exigé</text>' % left)
++    for lab, xx, yy, anc in (('💎 PERLE', W - right - 8, top + 20, 'end'), ('🎲 RISQUÉ', left + 8, top + 20, 'start'),
++                             ('⚠️ FRAGILE', left + 8, h - bottom - 10, 'start'), ('🏷️ SAIN MAIS CHER', W - right - 8, h - bottom - 10, 'end')):
++        o.append('<text x="%.1f" y="%.1f" font-size="15" font-weight="800" fill="#1d2722" text-anchor="%s" paint-order="stroke" stroke="#ffffffcc" stroke-width="4">%s</text>' % (xx, yy, anc, lab))
++    for v in (30, 50, 65, 80, 95):
++        o.append('<text x="%.1f" y="%d" font-size="13" text-anchor="middle" fill="#52665e">%d</text>' % (X(v), h - bottom + 17, v))
++    o.append('<text x="%.1f" y="%d" font-size="13" text-anchor="middle" fill="#52665e">Indice de confiance du moteur (%%)</text>' % ((left + W - right) / 2, h - 6))
++    if montrer_cercle and L.num(ret_pa):
++        if L.num(ret):
++            o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#1d2722" stroke-width="2" stroke-dasharray="3 3"/>' % (X(conf), Y(ret), X(conf), Y(ret_pa)))
++        o.append('<circle cx="%.1f" cy="%.1f" r="10" fill="#ffffffd9" stroke="#1d2722" stroke-width="3" stroke-dasharray="4 3"><title>Au prix maximum : %s %%/an</title></circle>' % (X(conf), Y(ret_pa), L.fr(ret_pa, 1)))
++        ga = X(conf) > left + 200
++        o.append('<text x="%.1f" y="%.1f" font-size="13" font-weight="700" fill="#1d2722" text-anchor="%s" paint-order="stroke" stroke="#fff" stroke-width="4">au prix max · %s %%/an</text>' % (X(conf) - 18 if ga else X(conf) + 18, Y(ret_pa) + 4 + (-10 if L.num(ret) and ret_pa > ret else 10 if L.num(ret) else 0) * (abs(Y(ret_pa) - Y(ret)) < 30 if L.num(ret) else 0), 'end' if ga else 'start', L.fr(ret_pa, 1)))
++    if L.num(ret):
++        cx, cy = X(conf), Y(ret)
++        o.append('<circle cx="%.1f" cy="%.1f" r="20" fill="#111827" fill-opacity=".14"/>' % (cx, cy))
++        o.append('<circle cx="%.1f" cy="%.1f" r="12" fill="#111827" stroke="#fff" stroke-width="3.5"><title>Au cours : %s %%/an</title></circle>' % (cx, cy, L.fr(ret, 1)))
++        droite = cx > W - 330
++        o.append('<text x="%.1f" y="%.1f" font-size="15" font-weight="800" fill="#111827" text-anchor="%s" paint-order="stroke" stroke="#fff" stroke-width="5">AUJOURD’HUI · %s %%/an · confiance %s %%</text>' % (
++            cx - 20 if droite else cx + 20, cy - 22 if not (montrer_cercle and L.num(ret_pa) and ret_pa > ret) else cy + 30, 'end' if droite else 'start', L.fr(ret, 1), L.fr(conf, 0)))
++    o.append('</svg>')
++    return ''.join(o)
++
++
++def _svg_perle_ancien(L, ret, tx, conf, ret_pa, montrer_cercle):
+     W, h, left, right, top, bottom = 640, 250, 46, 16, 22, 40
+     if not (L.num(tx) and L.num(conf)):
+         return '<p class="na">Carte indisponible : %s.</p>' % ('indice de confiance non calculé' if not L.num(conf) else 'taux exigé non calculé')
+@@ -319,7 +458,7 @@
+     if b == 'actifs' and extractif(L):
+         score = G(R, 'actifs.score')
+         statut = G(R, 'actifs.statut') or 'Grille à documenter'
+-        t2 = tuile('Grille Actifs', L.fr(score, 0) if L.num(score) else 'n.d.', ' / 100' if L.num(score) else '',
++        t2 = tuile('Grille Actifs', L.fr(score, 0) if L.num(score) else 'n.d.', ' %' if L.num(score) else '',
+                    L.esc(statut), na=not L.num(score))
+     elif b == 'actifs' or (lynch == 'ASSET_PLAY' and b == 'A'):
+         anr = anr_sectoriel(L) if b == 'actifs' else None
+@@ -350,7 +489,7 @@
+     note_cap = {'pari': 'si le pari casse (estimation E)', 'actifs': 'au stress actuel de l’actif'}.get(b, 'si le baissier arrive, après quatre ans')
+     if b == 'actifs' and extractif(L):
+         note_cap = 'valeur au coût marginal ÷ cours'
+-    t4 = tuile('Capital préservé au cours', L.fr(cc, 0) if L.num(cc) else 'n.d.', ' / 100' if L.num(cc) else '',
++    t4 = tuile('Capital préservé au cours', L.fr(cc, 0) if L.num(cc) else 'n.d.', ' %' if L.num(cc) else '',
+                note_cap if L.num(cc) else 'non calculé', L.lvl(L.E.L_CAP(cc)) if L.num(cc) else '', not L.num(cc))
+     return '<dl class="metrics">%s%s%s%s</dl>' % (t1, t2, t3, t4)
+ 
+@@ -380,7 +519,7 @@
+     type_titre = 'par ADR' if str(meta.get('type_cotation') or '').upper() == 'ADR' else 'par action'
+     adr = meta.get('actions_par_adr')
+     if type_titre == 'par ADR' and L.num(adr):
+-        equa += '<span class="sub">1 ADR = %s action(s)</span>' % L.fr(adr, 2).rstrip('0').rstrip(',')
++        equa += '<span class="sub">1 ADR = %s action(s)</span>' % L.fr(adr, 2)
+     cours_row = ('<div class="row"><span>Cours du %s<span class="sub">%s · %s</span></span><strong>%s</strong></div>%s'
+                  % (L.esc(meta.get('date_cours') or 'n.d.'), L.esc(meta.get('bourse') or meta.get('ticker') or ''), type_titre,
+                     L.montant(cours) if L.num(cours) and cours > 0 and not a.get('cours_invalide') else 'n.d. <span class="sub">cours invalide</span>', equa))
+@@ -388,9 +527,9 @@
+     style = ' style="--hero-image:url(%s)"' % image_css if image_css else ''
+     caption = ('<span class="hero-caption">Illustration sectorielle · %s</span>' % L.esc(THEMES[theme][0])) if origine == 'secteur' else ''
+     return ('<header class="%s" data-visuel="%s"%s><div class="pattern" aria-hidden="true"></div><div><div class="sector"><span>%s</span>'
+-            '<span class="pill">%s</span><span class="pill">%s · %s</span></div><h1>%s</h1><p>%s</p>%s</div>'
++            '<span class="pill">%s · %s</span></div><div class="profil-lynch">%s</div><h1>%s</h1><p>%s</p>%s</div>'
+             '<aside class="verdict"><small>Décision du moteur</small><b><strong id="nico-action">%s</strong></b>%s%s</aside></header>') % (
+-        cls, origine, style, L.esc(meta.get('secteur') or ''), L.esc(profil), L.esc(meta.get('ticker') or ''), L.esc(L.dev),
++        cls, origine, style, L.esc(meta.get('secteur') or ''), L.esc(meta.get('ticker') or ''), L.esc(L.dev), L.esc(profil),
+         L.esc(nom), L.esc(act0.get('activite') or lec.get('titre') or ''), caption, L.esc(a.get('act') or 'n.d.'), cours_row, prix_row)
+ 
+ 
+@@ -423,7 +562,7 @@
+         add('Cours / chiffre d’affaires', (L.fr(ps, 2) + '×') if ps else 'n.d.', 'CA des douze derniers mois par action')
+     elif b == 'actifs' and extractif(L):
+         P = R['actifs']
+-        add('Grille Actifs', (L.fr(P['score'], 0) + ' / 100') if L.num(P.get('score')) else 'n.d.',
++        add('Grille Actifs', (L.fr(P['score'], 0) + ' %') if L.num(P.get('score')) else 'n.d.',
+             'note calculée par le moteur')
+         add('Durée de vie des réserves', (L.fr(P['duree_brute'], 1) + ' ans') if L.num(P.get('duree_brute')) else 'n.d.',
+             'durée retenue dans la valorisation : %s' % (L.fr(P['duree'], 1) + ' ans' if L.num(P.get('duree')) else 'n.d.'))
+@@ -434,7 +573,7 @@
+         P = R.get('actifs') or {}
+         anr = anr_sectoriel(L)
+         add('Cours / ANR', (L.fr(cours / anr, 2) + '×') if L.num(anr) and anr > 0 and L.num(cours) else 'n.d.', 'ANR d’aujourd’hui avant décote')
+-        add('Capital préservé au stress', (L.fr(P.get('cap'), 0) + ' / 100') if L.num(P.get('cap')) else 'n.d.', 'valeur au stress actuel ÷ cours')
++        add('Capital préservé au stress', (L.fr(P.get('cap'), 0) + ' %') if L.num(P.get('cap')) else 'n.d.', 'valeur au stress actuel ÷ cours')
+         add('Plafond au stress', L.prix(P.get('prix_stress')), 'valeur au stress ÷ 0,60 (règle des −40 %)')
+     elif cat == 'SLOW_GROWER' or R.get('socle_dividende'):
+         add('Couverture du dividende', (L.fr(fcf_last / dps1, 2) + '×') if L.num(fcf_last) and dps1 else 'n.d.',
+@@ -442,13 +581,13 @@
+         add('Rendement du dividende', L.pct(100 * dps1 / cours) if dps1 and L.num(cours) and cours > 0 else 'n.d.', 'premier dividende brut du central ÷ cours')
+         add('Croissance centrale', L.pct(R.get('gc'), 1, True), 'par action, scénario central')
+     elif cat == 'CYCLIQUE':
+-        add('Capital préservé au cours', (L.fr(R.get('cap_cours'), 0) + ' / 100') if L.num(R.get('cap_cours')) else 'n.d.', 'baissier ancré sur le creux')
++        add('Capital préservé au cours', (L.fr(R.get('cap_cours'), 0) + ' %') if L.num(R.get('cap_cours')) else 'n.d.', 'baissier ancré sur le creux')
+         add('%s au creux' % met_r, L.pct(rent.get('min'), 1), 'plus bas de la série de rentabilité')
+         base = L.vv(G(D, 'valo.base_normalisee'))
+         add('PER sur BPA normalisé', (L.fr(cours / base, 1) + '×') if L.num(base) and base > 0 and L.num(cours) else 'n.d.', 'milieu de cycle')
+     elif cat == 'TURNAROUND':
+         add('Croissance centrale', L.pct(R.get('gc'), 1, True), 'par action, scénario central')
+-        add('Capital préservé au cours', (L.fr(R.get('cap_cours'), 0) + ' / 100') if L.num(R.get('cap_cours')) else 'n.d.', 'si le redressement échoue')
++        add('Capital préservé au cours', (L.fr(R.get('cap_cours'), 0) + ' %') if L.num(R.get('cap_cours')) else 'n.d.', 'si le redressement échoue')
+         bil = G(R, 'q.pil.bilan.pct')
+         add('Pilier bilan', L.pct(bil, 0), 'financement jusqu’au rétablissement')
+     elif cat == 'STALWART':
+@@ -488,7 +627,7 @@
+         out.append((lab, L.fr(v, d) if L.num(v) else 'n.d.', 'drapeau, pas une preuve'))
+     if b == 'pari':
+         P = R.get('pari') or {}
+-        out.insert(0, ('Force du pari', ('%s / 100' % L.fr(P.get('force'), 0)) if L.num(P.get('force')) else 'n.d.', P.get('palier') or ''))
++        out.insert(0, ('Force du pari', ('%s %%' % L.fr(P.get('force'), 0)) if L.num(P.get('force')) else 'n.d.', P.get('palier') or ''))
+     noms = {x.lower() for x in deja}
+     vus, res = set(), []
+     for lab, val, note in out:
+@@ -533,12 +672,26 @@
+     return [*labels, *(alias for label in labels for alias in aliases.get(label, ()))]
+ 
+ 
++# échelle de lecture des barrettes (lecture seule) : (mini, maxi, plus_bas_est_mieux, libellé gauche, libellé droit)
++ECHELLES_CC = {
++    'rentabilite': (-10, 20, False, 'détruit de la valeur', 'crée beaucoup de valeur'),
++    'cash': (0, 15, False, 'peu de cash', 'beaucoup de cash'),
++    'dette': (-2, 4, True, 'très endettée', 'trésorerie nette'),
++    'prix': (0, 25, True, 'cher', 'bon marché'),
++    'croissance': (-10, 20, False, 'recul', 'forte croissance'),
++}
++POS_NIVEAU = {'vert': 82, 'jaune': 55, 'rouge': 18}
++
++
+ def bloc_chiffres_cles(L):
+-    tuiles = []
++    lignes = []
++    standards = {'ROIC − WACC', 'ROE − coût des fonds propres', 'Rendement FCF sur EV', 'Dette nette / EBITDA', 'EV / EBIT', 'Croissance normalisée'}
+     for item in L.R.get('chiffres_cles', []):
+         niveau = item['niveau']
+         valeur = item.get('texte') or ('%s %s' % (L.fr(item['valeur'], 1, item['unite'] == 'pts'), item['unite'])
+                                        if L.num(item['valeur']) else 'n.d.')
++        if item.get('texte') and L.num(item.get('valeur')):
++            valeur = '%s (%s%s)' % (item['texte'], L.fr(item['valeur'], 1), item['unite'])
+         revision = item.get('revision')
+         ligne = item.get('ligne') or ''
+         revision_detail = ''
+@@ -550,17 +703,29 @@
+             else:
+                 revision_detail = 'Révisions BPA 3 mois : n.d.'
+         note = item['note']
+-        mots = note.split()
+-        note_visible = ' '.join(mots[:8]) + '…' if len(mots) > 8 else note
+         infobulle = '\n'.join(filter(None, (note, ligne, item.get('detail'), revision_detail, item['source'])))
+-        sous = '<small class="v277-ligne">%s</small>' % L.esc(ligne) if ligne else ''
+-        tuiles.append(
+-            '<div class="v277-tuile" data-chiffre="%s" data-niveau="%s" title="%s">'
+-            '<span class="v277-theme"><i aria-label="%s"></i>%s</span><span class="v277-label">%s</span>'
+-            '<strong>%s</strong><small class="v277-note">%s</small>%s</div>' % (
+-                L.esc(item['id']), L.esc(niveau), L.esc(infobulle), L.esc(niveau), L.esc(item['theme']),
+-                L.esc(item['label']), L.esc(valeur), L.esc(note_visible), sous))
+-    return '<section class="v277-chiffres"><h3>🔢 Les 5 chiffres clés</h3><div class="v277-grille">%s</div></section>' % ''.join(tuiles)
++        # barrette : position sur l'échelle si le chiffre est standard, sinon d'après le niveau du moteur
++        ech = ECHELLES_CC.get(item['id']) if item['label'] in standards or item['id'] in ('rentabilite', 'croissance') else None
++        v = item.get('valeur')
++        pos = None
++        if L.num(v) and ech:
++            lo, hi, inverse, _, _ = ech
++            pos = (min(hi, max(lo, v)) - lo) / (hi - lo) * 100
++            if inverse:
++                pos = 100 - pos
++        elif niveau in POS_NIVEAU:
++            pos = POS_NIVEAU[niveau]
++        gauche, droite = (ech[3], ech[4]) if ech else ('défavorable', 'favorable')
++        curseur = ('<i class="cc-curseur" style="left:%.0f%%"></i>' % pos) if pos is not None else ''
++        barre = ('<div class="cc-barre%s">%s</div><div class="cc-bornes"><span>%s</span><span>%s</span></div>' % (
++            '' if pos is not None else ' vide', curseur, L.esc(gauche), L.esc(droite)))
++        lignes.append(
++            '<div class="cc-ligne" data-chiffre="%s" data-niveau="%s" title="%s">'
++            '<div class="cc-tete"><span class="cc-theme"><i></i>%s</span><span class="cc-label">%s</span></div>'
++            '<div class="cc-milieu">%s<small>%s%s</small></div><strong class="cc-valeur%s">%s</strong></div>' % (
++                L.esc(item['id']), L.esc(niveau), L.esc(infobulle), L.esc(item['theme']), L.esc(item['label']),
++                barre, L.esc(note), (' · ' + L.esc(ligne)) if ligne else '', ' long' if len(valeur) > 10 else '', L.esc(valeur)))
++    return '<section class="cc-bloc"><h3>🔢 Les 5 chiffres clés</h3>%s</section>' % ''.join(lignes)
+ 
+ 
+ def bloc_rachat(L):
+@@ -628,6 +793,90 @@
+ @media (max-width:500px) { .v277-grille { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+ """
+ 
++CSS_V2772 = """
++/* V27.7.2 · lisibilité : police plus grande, une couleur par partie, chiffres clés en barrettes */
++body{font-size:17px;line-height:1.55}
++.card{padding:26px 30px}
++.card h2{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:clamp(30px,3.2vw,42px);color:var(--sec,#1b3c31)}
++.card h2 .etat{font:700 15px/1 Atlas,Inter,Arial,sans-serif;letter-spacing:0;padding:8px 13px;border-radius:99px;background:var(--sec-fond,#eef0ec);color:var(--sec,#38463f);white-space:nowrap}
++.card.sec-vert{--sec:#15803d;--sec-fond:#dcfce7;border-top:7px solid #16a34a}
++.card.sec-jaune{--sec:#a16207;--sec-fond:#fef3c7;border-top:7px solid #eab308}
++.card.sec-orange{--sec:#c2410c;--sec-fond:#ffedd5;border-top:7px solid #f97316}
++.card.sec-rouge{--sec:#b91c1c;--sec-fond:#fee2e2;border-top:7px solid #dc2626}
++.card.sec-gris{--sec:#4b5563;--sec-fond:#f1f2f0;border-top:7px solid #9ca3af}
++.card .intro{font-size:16px}.card h3{font-size:18px;color:var(--sec,#1b3c31)}
++.ratio span{font-size:16px}.ratio small{font-size:14px}.ratio strong{font-size:26px}
++.risk{font-size:15px;padding:11px 14px}
++.legend{font-size:15px}.legend i.up{background:#16a34a;height:4px}.legend i.down{background:#dc2626;height:4px}
++.legend i.bpa{background:#7c4fc9;height:3px}.legend i.fcfl{background:#0e9aa7;height:3px}
++.growth-note{font-size:16px;color:#33443c}.growth-note b.up,.analyse b.up{color:#15803d}.growth-note b.down,.analyse b.down{color:#b91c1c}
++.analyse{margin-top:14px;padding:14px 16px;border-radius:12px;background:var(--sec-fond,#f3f5f1);color:#1f2d27;font-size:16.5px;line-height:1.6}
++table{font-size:15.5px}th{font-size:13.5px}
++.metrics dt{font-size:15px}.metrics p{font-size:14.5px}.metrics dd small{font-size:17px}
++.nav a{font-size:16px}
++.points li{font-size:16px;margin-bottom:6px}
++.decision .position,.decision .case,.decision .arb,.kpi{font-size:16px}
++.market p{font-size:16px}.market h3{font-size:18px}
++.pearl-legend{font-size:15px}
++.price-sub{color:var(--dim);font-size:14px;margin:-4px 0 8px}
++.profil-lynch{display:inline-block;margin:-4px 0 18px;padding:8px 18px;border-radius:99px;background:#fbbf24;color:#1c1a12;font:800 19px/1.2 Atlas,Inter,Arial,sans-serif;letter-spacing:.02em;box-shadow:0 2px 10px #0004}
++.hero .sector{font-size:15px;margin-bottom:12px}
++.cc-bloc{margin-top:6px}
++.cc-ligne{display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,1.7fr) minmax(120px,.8fr);gap:18px;align-items:center;padding:16px 4px;border-bottom:1px solid var(--line)}
++.cc-tete span{display:block}
++.cc-theme{font-weight:800;font-size:14px;text-transform:uppercase;letter-spacing:.06em;color:var(--signal-v277,#59656b)}
++.cc-theme i{display:inline-block;width:.75rem;height:.75rem;border-radius:50%;background:var(--signal-v277,#59656b);margin-right:.4rem;vertical-align:-1px}
++.cc-label{font-weight:700;font-size:17px;margin-top:3px}
++.cc-barre{position:relative;height:16px;border-radius:99px;background:linear-gradient(90deg,#dc2626 0%,#f97316 28%,#facc15 50%,#22c55e 76%,#39ff14 100%)}
++.cc-barre.vide{background:#e5e7e3}
++.cc-curseur{position:absolute;top:-7px;width:8px;height:30px;transform:translateX(-50%);background:#111827;border:2px solid #fff;border-radius:5px;box-shadow:0 1px 6px #0006}
++.cc-bornes{display:flex;justify-content:space-between;font-size:13px;color:var(--dim);margin-top:5px}
++.cc-milieu small{display:block;font-size:14px;color:var(--dim);margin-top:4px}
++.cc-valeur{font-size:30px;line-height:1.1;text-align:right;color:var(--signal-v277,#59656b);letter-spacing:-.03em}
++.conf-liste{margin-top:10px}
++.conf-ligne{display:grid;grid-template-columns:minmax(110px,1fr) minmax(130px,1.1fr) 110px minmax(0,1.6fr);gap:12px;align-items:center;padding:13px 12px;margin-bottom:8px;border-radius:12px;border-left:7px solid var(--c,#9ca3af);background:var(--cf,#f4f5f3);font-size:16px}
++.conf-ligne.sec-vert{--c:#16a34a;--cf:#effcf3}.conf-ligne.sec-jaune{--c:#eab308;--cf:#fefbea}.conf-ligne.sec-rouge{--c:#dc2626;--cf:#fef2f2}
++.conf-nom{font-weight:800}.conf-var{font-weight:800;color:var(--c)}.conf-lect{color:#33443c}
++.rp{margin-top:18px}.rp-barre{position:relative;height:22px;border-radius:8px;overflow:visible;background:#eee;margin-top:8px}
++.rp-barre>i{position:absolute;top:0;height:100%}
++.rp-barre>i:first-child{border-radius:8px 0 0 8px}.rp-barre>i:nth-child(4){border-radius:0 8px 8px 0}
++.rp-vert{background:#22c55e;color:#15803d}.rp-jaune{background:#facc15;color:#a16207}.rp-orange{background:#f97316;color:#c2410c}.rp-rouge{background:#dc2626;color:#b91c1c}
++.rp-legende .rp-vert,.rp-legende .rp-jaune,.rp-legende .rp-orange,.rp-legende .rp-rouge{background:none}
++.rp-curseur{position:absolute;top:-9px;width:0;height:0;transform:translateX(-50%);border-left:10px solid transparent;border-right:10px solid transparent;border-top:14px solid #111827}
++.rp-curseur::after{content:'';position:absolute;left:-2px;top:-2px;width:4px;height:36px;background:#111827}
++.rp-ticks{position:relative;height:22px;font-size:13px;color:#33443c}
++.rp-ticks span{position:absolute;transform:translateX(-50%);white-space:nowrap;top:4px}
++.rp-legende{display:flex;flex-wrap:wrap;gap:12px;font-size:14px;font-weight:700;margin-top:6px}
++.rp-jour{margin-top:10px;font-size:17px;font-weight:700;padding:10px 12px;border-radius:10px;background:var(--sec-fond,#fff)}
++.rp-jour.sec-vert{color:#15803d;background:#dcfce7}.rp-jour.sec-jaune{color:#a16207;background:#fef3c7}.rp-jour.sec-orange{color:#c2410c;background:#ffedd5}.rp-jour.sec-rouge{color:#b91c1c;background:#fee2e2}
++.pf{margin-top:20px}.pf-ligne{display:grid;grid-template-columns:90px 1fr 70px;gap:10px;align-items:center;margin:8px 0;font-size:16px}
++.pf-axe{position:relative;height:18px;background:linear-gradient(90deg,transparent calc(50% - 1px),#9ca3af calc(50% - 1px),#9ca3af calc(50% + 1px),transparent calc(50% + 1px))}
++.pf-axe i{position:absolute;top:0;height:100%;border-radius:4px}.pf-axe i.pos{left:50%}.pf-axe i.neg{right:50%}
++i.pf-rouge{background:#dc2626}i.pf-vert{background:#22c55e}i.pf-fluo{background:#39ff14;box-shadow:0 0 0 1px #16a34a inset}
++b.pf-rouge{color:#b91c1c}b.pf-vert{color:#15803d}b.pf-fluo{color:#15803d}
++.pf .note{font-size:13.5px;color:var(--dim)}
++.full-band{margin-bottom:18px}.full-band .cc-ligne{grid-template-columns:minmax(200px,1fr) minmax(0,2.4fr) minmax(180px,.9fr);gap:28px;padding:20px 6px}
++.full-band .cc-barre{height:20px}.full-band .cc-curseur{height:34px}
++.cc-valeur.long{font-size:22px}
++.conclusion p{font-size:17px;max-width:none}.sim-card{font-size:16px}
++.gauge-top span,.multiples>div span,.mm-hist small{font-size:13.5px}.gauge-labels{font-size:11.5px}.market-badge{font-size:14.5px!important}
++.v277-rachat p{font-size:15px}.v277-reperes{font-size:13px}.v277-rachat>small,.v277-hypotheses{font-size:13px}
++.decision dt,.decision dd{font-size:15.5px}.kpi small{font-size:14.5px}.scen .note,.scen .methode,.cap-line{font-size:14.5px}
++.wl small{font-size:15px}.pastille b{font-size:16px}.pastille small{font-size:13px}.veto,.guidance-ok{font-size:14.5px}
++@media(max-width:900px){.cc-ligne{grid-template-columns:1fr}.cc-valeur{text-align:left}.conf-ligne{grid-template-columns:1fr 1fr}}
++"""
++
++
++
++def niveau_qualite(Q):
++    if not isinstance(Q, (int, float)):
++        return 'gris', 'qualité non notée'
++    for seuil, niv, txt in ((85, 'vert', 'entreprise exceptionnelle'), (80, 'vert', 'grande qualité'), (75, 'vert', 'de qualité'),
++                            (70, 'vert', 'bonne entreprise'), (65, 'jaune', 'qualité moyenne'), (60, 'orange', 'qualité à surveiller')):
++        if Q >= seuil:
++            return niv, txt
++    return 'rouge', 'entreprise risquée'
++
+ 
+ def bloc_qualite(b, L, noms_bandeau):
+     R, G = L.R, L.G
+@@ -646,7 +895,8 @@
+             vig = '<p class="risk"><b>Point de vigilance</b> %s · %s</p>' % (L.esc(r.get('fait')), L.esc(r.get('indicateur') or ''))
+             break
+     cat = LYNCH.get(G(L.D, 'lecture.lynch.categorie'), 'catégorie non classée')
+-    return ('<article class="card quality" id="qualite"><h2>Qualité</h2><p class="intro">%s</p>'
++    niv, txt = niveau_qualite(q.get('Q'))
++    return (ouvrir_section('card quality', 'qualite', 'Qualité', niv, txt) + '<p class="intro">%s</p>'
+             '<p class="kpi-tag">En plus, pour une société « %s »%s</p><div class="ratio-list">%s</div>%s</article>' % (
+                 intro, L.esc(cat.lower()), ' · branche pari' if b == 'pari' else ' · branche Actifs' if b == 'actifs' else '', html, vig)), [r[0] for r in rows]
+ 
+@@ -655,15 +905,32 @@
+     R, D, G = L.R, L.D, L.G
+     sg = R.get('sources_g') or {}
+     corps = ''
++    niv, txt = 'gris', 'à documenter'
+     if b == 'A' and sg.get('annees'):
+         nh = sg.get('nh') or 0
+         labels = [str(a) for a in sg['annees']]
+         bpa = sg.get('bpa') or []
+-        corps = svg_lignes([('BPA', '#7c4fc9', bpa, nh)], labels, L, proj_from=nh, unit=' ' + L.dev)
+-        corps += '<div class="legend"><span><i class="bpa"></i>BPA publié</span><span><i class="est"></i>Scénario central du moteur</span></div>'
+-        corps += '<p class="growth-note">BPA de %s à %s dans le scénario central · %s</p>' % (
+-            L.montant(L.vv(G(D, 'valo.base_normalisee'))),
+-            L.montant(bpa[-1] if bpa else None), L.esc(sg.get('lab') or ''))
++        corps = svg_bpa_tendance(labels, bpa, nh, L)
++        corps += ('<div class="legend"><span><i class="up"></i>BPA en hausse</span><span><i class="down"></i>BPA en baisse</span>'
++                  '<span><i class="est"></i>Projection du scénario central</span></div>')
++        hist = [(labels[i], v) for i, v in enumerate(bpa[:nh]) if L.num(v)]
++        proj = [(labels[i], v) for i, v in enumerate(bpa) if i >= nh and L.num(v)]
++        gc = R.get('gc')
++        phrases = []
++        if len(hist) >= 2 and hist[0][1] > 0 and hist[-1][1] > 0:
++            n = len(hist) - 1
++            cagr = 100 * ((hist[-1][1] / hist[0][1]) ** (1 / n) - 1)
++            phrases.append('De %s à %s, le BPA publié est passé de <b>%s</b> à <b>%s</b>, soit <b class="%s">%s %%/an</b>.' % (
++                hist[0][0], hist[-1][0], L.montant(hist[0][1]), L.montant(hist[-1][1]), 'up' if cagr >= 0 else 'down', L.fr(cagr, 1, True)))
++        if proj and hist and hist[-1][1] > 0:
++            tot = 100 * (proj[-1][1] / hist[-1][1] - 1)
++            phrases.append('Le scénario central mène à <b>%s</b> en %s : <b class="%s">%s %%</b> par rapport au dernier BPA publié%s.' % (
++                L.montant(proj[-1][1]), proj[-1][0], 'up' if tot >= 0 else 'down', L.fr(tot, 0, True),
++                (' (croissance centrale de %s %%/an depuis la base normalisée de %s)' % (L.fr(gc, 1, True), L.montant(L.vv(G(D, 'valo.base_normalisee'))))) if L.num(gc) else ''))
++        corps += '<p class="growth-note">%s</p>' % ' '.join(phrases)
++        if L.num(gc):
++            niv, txt = (('vert', 'croissance forte') if gc >= 10 else ('vert', 'croissance correcte') if gc >= 5
++                        else ('orange', 'croissance faible') if gc >= 0 else ('rouge', 'bénéfices en recul'))
+     elif b == 'pari':
+         tab = G(D, 'croissance.tableau') or {}
+         ca = next((v for n, v in (tab.get('lignes') or []) if str(n).upper() == 'CA'), None)
+@@ -673,28 +940,77 @@
+         P = R.get('pari') or {}
+         corps += '<p class="growth-note">Croissance exigée par le cours : %s/an sur cinq ans · croissance organique publiée %s</p>' % (
+             L.pct(P.get('g_exige'), 1, True), L.pct(P.get('g_org'), 1, True))
++        g = L.vv(G(D, 'pari.croissance_ca_centrale_pct'))
++        if L.num(g):
++            niv, txt = ('vert', 'forte croissance du CA') if g >= 20 else ('jaune', 'croissance du CA') if g >= 10 else ('rouge', 'croissance insuffisante')
+     elif b == 'actifs' and extractif(L):
+         P = R['actifs']
+         corps = '<p class="intro">Valorisation au prix des matières premières · %s</p>%s' % (
+             L.esc(P.get('matiere') or P.get('type') or ''), tableau_extractif(L))
++        niv, txt = 'gris', 'valeur de l’actif'
+     elif b == 'actifs':
+         P = R.get('actifs') or {}
+         sc = P.get('sc_sectoriels') or {}
+         rows = ''.join('<tr><td>%s</td><td>%s</td></tr>' % (t, L.montant((sc.get(k) or {}).get('valeur')))
+                        for k, t in (('stress_actuel', 'Stress aujourd’hui'), ('baissier', 'Baissier à 5 ans'), ('central', 'Central à 5 ans'), ('haussier', 'Haussier à 5 ans')))
+         corps = '<div class="table-wrap"><table><thead><tr><th>Valeur par action</th><th>Après décote</th></tr></thead><tbody>%s</tbody></table></div>' % rows
++        niv, txt = 'gris', 'valeur de l’actif'
+     else:
+         corps = '<p class="na">Pas de trajectoire de croissance pour ce dossier.</p>'
++    if (R.get('pastilles') or {}).get('abaissee') and niv in ('vert', 'jaune'):
++        niv, txt = 'orange', txt + ' · guidance abaissée'
+     corps += bloc_resultats(L)
+     titre = 'Croissance' if b != 'actifs' else 'Valeur de l’actif'
+-    return '<article class="card" id="croissance"><h2>%s</h2>%s</article>' % (titre, corps)
++    return ouvrir_section('card', 'croissance', titre, niv, txt) + corps + '</article>'
+ 
+ 
+ def bloc_quanti(b, L, deja):
+-    rows = ratios_quanti(b, L, deja)
+-    body = ''.join('<tr><td>%s<small>%s</small></td><td%s>%s</td></tr>' % (L.esc(l), L.esc(n), ' class="na"' if v == 'n.d.' else '', v) for l, v, n in rows)
+-    return ('<article class="card quant"><h2>Ratios quantitatifs</h2>%s<p class="intro">Dernier exercice clos · sans doublon avec les ratios Lynch</p>'
+-            '<table><tbody>%s</tbody></table></article>' % (bloc_chiffres_cles(L), body))
++    niv = [i.get('niveau') for i in L.R.get('chiffres_cles', [])]
++    nv, nr = niv.count('vert'), niv.count('rouge')
++    connus = [n for n in niv if n in ('vert', 'jaune', 'rouge')]
++    if not connus:
++        etat, txt = 'gris', 'à documenter'
++    elif nr >= 2:
++        etat, txt = 'rouge', '%s chiffres au rouge' % nr
++    elif nv >= 3 and nr == 0:
++        etat, txt = 'vert', '%s chiffres sur 5 au vert' % nv
++    elif nv >= 2:
++        etat, txt = 'jaune', '%s au vert, %s à surveiller' % (nv, len(connus) - nv)
++    else:
++        etat, txt = 'orange', 'chiffres mitigés'
++    return ouvrir_section('card quant', '', 'Ratios quantitatifs', etat, txt) + bloc_chiffres_cles(L) + '</article>'
++
++
++def analyse_bpa_cash(labels, bpa, fcf, sg, L):
++    """Phrase d'analyse construite sur les séries publiées (lecture seule)."""
++    pb = [(labels[i], v) for i, v in enumerate(bpa) if L.num(v)]
++    pf = [(labels[i], v) for i, v in enumerate(fcf) if L.num(v)]
++    out = []
++    if len(pb) >= 2 and pb[0][1] > 0 and pb[-1][1] > 0:
++        n = len(pb) - 1
++        g = 100 * ((pb[-1][1] / pb[0][1]) ** (1 / n) - 1)
++        out.append('De %s à %s, le bénéfice par action passe de %s à %s (%s %%/an).' % (
++            pb[0][0], pb[-1][0], L.montant(pb[0][1]), L.montant(pb[-1][1]), L.fr(g, 1, True)))
++    if len(pf) >= 2:
++        lo, hi = min(pf, key=lambda x: x[1]), max(pf, key=lambda x: x[1])
++        moy = sum(v for _, v in pf) / len(pf)
++        irr = moy > 0 and (hi[1] - lo[1]) > moy
++        out.append('Le cash libre par action est %s : de %s (%s) à %s (%s).' % (
++            'très irrégulier' if irr else 'assez régulier', L.montant(lo[1]), lo[0], L.montant(hi[1]), hi[0]))
++    conv = sg.get('conv')
++    if L.num(conv):
++        lect = ('le cash suit les bénéfices' if conv >= 90 else 'les bénéfices se transforment correctement en cash, mais pas chaque année'
++                if conv >= 70 else 'une bonne partie des bénéfices ne se retrouve pas en cash')
++        out.append('Sur la période, il couvre %s %% des bénéfices cumulés : %s.' % (L.fr(conv, 0), lect))
++    if pb and pf and pb[-1][0] == pf[-1][0] and pb[-1][1] > 0:
++        r = pf[-1][1] / pb[-1][1]
++        if r < .7:
++            out.append('En %s, le cash libre (%s) reste nettement sous le bénéfice (%s) : stocks, créances ou investissements à surveiller.' % (
++                pb[-1][0], L.montant(pf[-1][1]), L.montant(pb[-1][1])))
++        elif r > 1.2:
++            out.append('En %s, le cash libre (%s) dépasse le bénéfice (%s) : des profits de bonne qualité.' % (
++                pb[-1][0], L.montant(pf[-1][1]), L.montant(pb[-1][1])))
++    return ' '.join(out)
+ 
+ 
+ def bloc_bpa_cash(L):
+@@ -711,17 +1027,17 @@
+         labels = [str(a) for a in sg['annees'][:nh]]
+         bpa, fcf = (sg.get('bpa') or [])[:nh], (sg.get('fcf') or [])[:nh]
+     if not labels:
+-        return '<article class="card"><h2>BPA &amp; cash libre</h2><p class="na">Exercices clos non renseignés.</p></article>'
++        return ouvrir_section('card', '', 'BPA &amp; cash libre', 'gris', 'à documenter') + '<p class="na">Exercices clos non renseignés.</p></article>'
+     fcf = list(fcf) + [None] * (len(labels) - len(fcf))
+     bpa = list(bpa) + [None] * (len(labels) - len(bpa))
+-    svg = svg_lignes([('BPA', '#7c4fc9', bpa, None), ('Cash libre par action', '#0e9aa7', fcf, None)], labels, L, unit=' ' + L.dev)
+-    last_b = next((v for v in reversed(bpa) if L.num(v)), None)
+-    last_f = next((v for v in reversed(fcf) if L.num(v)), None)
+-    manque = '' if any(L.num(v) for v in fcf) else ' · <span class="na">cash libre par action non renseigné</span>'
+-    return ('<article class="card"><h2>BPA &amp; cash libre</h2><p class="intro">%s exercices clos · par action</p>%s'
++    svg = svg_lignes([('BPA', '#7c4fc9', bpa, None), ('Cash libre par action', '#0e9aa7', fcf, None)], labels, L, h=240, unit=' ' + L.dev)
++    manque = '' if any(L.num(v) for v in fcf) else ' <span class="na">Cash libre par action non renseigné.</span>'
++    conv = sg.get('conv')
++    etat, txt = ('gris', 'conversion non mesurée') if not L.num(conv) else (
++        ('vert', 'le cash suit les bénéfices') if conv >= 90 else ('jaune', 'conversion correcte') if conv >= 70 else ('rouge', 'bénéfices peu convertis'))
++    return (ouvrir_section('card', '', 'BPA &amp; cash libre', etat, txt) + '<p class="intro">%s exercices clos · par action</p>%s'
+             '<div class="legend"><span><i class="bpa"></i>Bénéfice par action</span><span><i class="fcfl"></i>Cash libre par action</span></div>'
+-            '<p class="growth-note">Dernier exercice · BPA <b>%s</b> · cash libre par action <b>%s</b>%s</p></article>') % (
+-        len(labels), svg, L.montant(last_b), L.montant(last_f), manque)
++            '<p class="analyse">%s%s</p></article>') % (len(labels), svg, analyse_bpa_cash(labels, bpa, fcf, sg, L), manque)
+ 
+ 
+ def bloc_perle(b, L, va):
+@@ -739,18 +1055,56 @@
+             ret_pa = L.G(R, 'actifs.rdt_prix')
+     cercle = bool(pa and L.num(cours) and cours > pa and L.num(ret_pa))
+     svg = svg_perle(L, ret, tx, conf, ret_pa, cercle)
+-    leg = '<span><i></i>Au cours de %s · %s</span>' % (L.montant(cours), L.pct(ret, 1) + ' / an')
++    leg = '<span><i></i>Aujourd’hui, au cours de %s · %s</span>' % (L.montant(cours), L.pct(ret, 1) + ' / an')
+     if cercle:
+-        leg += '<span><i></i>Au prix maximum %s · %s / an</span>' % (L.prix(pa), L.pct(ret_pa, 1))
++        leg += '<span><i></i>Si tu attends le prix maximum de %s · %s / an</span>' % (L.prix(pa), L.pct(ret_pa, 1))
+     elif not pa and b in ('A', 'pari', 'actifs'):
+         leg += '<span class="na">Prix non publiable : pas de cercle · %s</span>' % L.esc(motif_non_publiable(b, L))
+     a = R.get('action') or {}
+     phrase = '<b>%s.</b> %s' % (L.esc(a.get('act') or 'n.d.'), L.esc(a.get('pourquoi') or ''))
+-    return ('<article class="card pearl-card"><h2>Rendement × confiance · est-ce une perle ?</h2>'
+-            '<p class="intro">Zone « perle » dès le taux exigé et 80 %% de confiance. L’indice se lit au prix d’achat de référence.</p>'
++    if L.num(ret) and L.num(tx) and L.num(conf):
++        if ret >= tx:
++            etat, txt = ('vert', 'perle') if conf >= 80 else ('jaune', 'rendement là, confiance faible')
++        else:
++            etat, txt = ('orange', 'sain mais cher') if conf >= 80 else ('rouge', 'fragile')
++    else:
++        etat, txt = 'gris', 'non calculable'
++    return (ouvrir_section('card pearl-card', '', 'Rendement × confiance · est-ce une perle ?', etat, txt) +
++            '<p class="intro">Plus le point est en haut à droite (vert fluo), plus le pari est beau : rendement au-dessus de ton exigence '
++            'et confiance d’au moins 80 %%. L’indice se lit au prix d’achat de référence.</p>'
+             '%s<div class="pearl-legend">%s</div><p class="growth-note">%s</p></article>') % (svg, leg, phrase)
+ 
+ 
++def _lecture_ligne(nom, a1, a0, L):
++    """Variation et explication d'une ligne du tableau entre les deux derniers exercices clos (lecture seule)."""
++    n = str(nom).lower()
++    if not (L.num(a1) and L.num(a0)):
++        return None, 'gris', 'comparaison impossible'
++    if '%' in str(nom):
++        d = a0 - a1
++        var = '%s pt' % L.fr(d, 1, True)
++        if d >= 1:
++            return var, 'vert', 'la rentabilité s’améliore'
++        if d > -1:
++            return var, 'jaune', 'rentabilité stable'
++        return var, 'rouge', 'la rentabilité s’effrite'
++    if a1 <= 0:
++        return None, 'gris', 'base négative : pas de pourcentage'
++    d = 100 * (a0 / a1 - 1)
++    var = '%s %%' % L.fr(d, 1, True)
++    if n == 'ca' or 'chiffre' in n:
++        lect = ('ventes en forte hausse' if d >= 10 else 'ventes en hausse modérée' if d >= 3 else 'ventes stables' if d > -3 else 'ventes en recul')
++    elif 'fcf' in n or 'cash' in n:
++        lect = ('cash libre en forte hausse' if d >= 10 else 'cash libre en hausse' if d >= 0 else 'cash libre en léger recul' if d > -10 else 'cash libre en net recul')
++    elif 'bpa' in n or 'bénéfice' in n:
++        lect = ('bénéfice par action en forte hausse' if d >= 10 else 'bénéfice par action en hausse' if d >= 0
++                else 'bénéfice par action en léger recul' if d > -10 else 'bénéfice par action en net recul')
++    else:
++        lect = 'en hausse' if d >= 0 else 'en baisse'
++    niv = 'vert' if d >= 3 else 'jaune' if d > -3 else 'rouge'
++    return var, niv, lect
++
++
+ def bloc_confirment(b, L):
+     sg = L.R.get('sources_g') or {}
+     tab = L.R.get('tableau_aff') or L.G(L.D, 'croissance.tableau') or {}
+@@ -758,14 +1112,45 @@
+     n_est = tab.get('n_estime') if isinstance(tab.get('n_estime'), int) else 0
+     nh = len(ann) - n_est
+     if nh < 2:
+-        return '<article class="card evidence-card"><h2>Ce que les chiffres confirment</h2><p class="na">Moins de deux exercices clos : comparaison impossible.</p></article>'
+-    rows = ''
++        return ouvrir_section('card evidence-card', '', 'Ce que les chiffres confirment', 'gris', 'à documenter') + '<p class="na">Moins de deux exercices clos : comparaison impossible.</p></article>'
++    cartes, niveaux, var_bpa, var_fcf = [], [], None, None
+     for nom, vals in (tab.get('lignes') or []):
+         if not isinstance(vals, list) or len(vals) < nh:
+             continue
+         a1, a0 = vals[nh - 2], vals[nh - 1]
++        var, niv, lect = _lecture_ligne(nom, a1, a0, L)
++        niveaux.append(niv)
++        if L.num(a1) and L.num(a0) and a1 > 0:
++            if str(nom).upper() == 'BPA':
++                var_bpa = 100 * (a0 / a1 - 1)
++            if 'FCF' in str(nom).upper():
++                var_fcf = 100 * (a0 / a1 - 1)
+         suf = ' %' if '%' in str(nom) else ''
+-        rows += '<tr><td>%s</td><td>%s%s</td><td>%s%s</td></tr>' % (L.esc(nom), L.fr(a1, 2) if L.num(a1) else 'n.d.', suf if L.num(a1) else '', L.fr(a0, 2) if L.num(a0) else 'n.d.', suf if L.num(a0) else '')
++        fl = '▲' if niv == 'vert' else '▼' if niv == 'rouge' else '▶'
++        cartes.append('<div class="conf-ligne %s"><span class="conf-nom">%s</span><span class="conf-val">%s%s → <b>%s%s</b></span>'
++                      '<span class="conf-var">%s %s</span><span class="conf-lect">%s</span></div>' % (
++                          ETATS.get(niv, ETATS['gris'])[0], L.esc(str(nom).replace(' %', '')),
++                          L.fr(a1, 2) if L.num(a1) else 'n.d.', suf if L.num(a1) else '',
++                          L.fr(a0, 2) if L.num(a0) else 'n.d.', suf if L.num(a0) else '', fl, var or '', L.esc(lect)))
++    connus = [n for n in niveaux if n != 'gris']
++    bons = sum(1 for n in connus if n == 'vert')
++    mauvais = sum(1 for n in connus if n == 'rouge')
++    if not connus:
++        etat, txt, synth = 'gris', 'à documenter', ''
++    else:
++        part = bons / len(connus)
++        etat = 'vert' if part >= .75 else 'jaune' if part >= .5 and mauvais <= 1 else 'orange' if mauvais < len(connus) - 1 else 'rouge'
++        txt = '%s en progrès, %s en recul' % (bons, mauvais)
++        synth = ('Entre %s et %s, %s indicateur(s) sur %s progressent et %s reculent. ' % (ann[nh - 2], ann[nh - 1], bons, len(connus), mauvais))
++        if mauvais > bons:
++            synth += 'L’exercice montre plus de signaux de faiblesse que de force. '
++        elif bons > mauvais:
++            synth += 'L’exercice confirme plutôt la dynamique. '
++        if var_bpa is not None and var_fcf is not None and var_fcf < var_bpa - 15:
++            synth += 'Le cash libre recule bien plus que le bénéfice (%s %% contre %s %%) : la qualité des profits de l’année est moins bonne. ' % (
++                L.fr(var_fcf, 0, True), L.fr(var_bpa, 0, True))
++        if L.num(sg.get('conv')):
++            synth += 'Sur cinq ans, le cash libre couvre %s %% des bénéfices (%s).' % (L.fr(sg['conv'], 0), L.esc(str(sg.get('clab') or '').lower()))
+     pts = ''
+     dr = L.R.get('derniers_resultats') or {}
+     pp, pn = dr.get('points_positifs') or [], dr.get('points_negatifs') or []
+@@ -774,10 +1159,9 @@
+             (' · ' + L.esc(dr.get('periode'))) if dr.get('periode') else '',
+             ''.join('<li>%s</li>' % L.esc(x) for x in pp) or '<li class="na">à documenter</li>',
+             ''.join('<li>%s</li>' % L.esc(x) for x in pn) or '<li class="na">à documenter</li>')
+-    return ('<article class="card evidence-card"><h2>Ce que les chiffres confirment</h2><div class="table-wrap"><table><thead><tr>'
+-            '<th>Exercices clos</th><th>%s</th><th>%s</th></tr></thead><tbody>%s</tbody></table></div>'
+-            '<p class="growth-note">%s</p>%s</article>') % (L.esc(ann[nh - 2]), L.esc(ann[nh - 1]), rows,
+-                                                           L.esc(sg.get('clab') or ''), pts)
++    return (ouvrir_section('card evidence-card', '', 'Ce que les chiffres confirment', etat, txt) +
++            '<p class="intro">Dernier exercice clos (%s) comparé au précédent (%s)</p><div class="conf-liste">%s</div>'
++            '<p class="analyse">%s</p>%s</article>') % (L.esc(ann[nh - 1]), L.esc(ann[nh - 2]), ''.join(cartes), synth, pts)
+ 
+ 
+ def jauge_mm(L):
+@@ -796,7 +1180,7 @@
+     pe = mm.get('poids_effectifs') or {}
+     poids = ', '.join('%s %s %%' % (k, L.fr(v, 0)) for k, v in pe.items())
+     abst = '<p class="method">%s</p>' % L.esc(mm['abstention']) if mm.get('abstention') else ''
+-    return ('<div class="gauge"><div class="gauge-top"><div><span>Lecture de l’offre · Mister Market</span><strong>%s %s</strong></div><b>%s<small> /100</small></b></div>'
++    return ('<div class="gauge"><div class="gauge-top"><div><span>Lecture de l’offre · Mister Market</span><strong>%s %s</strong></div><b>%s<small> %%</small></b></div>'
+             '<div class="gauge-bar"><i style="left:%s%%"></i></div><div class="gauge-labels"><span>Arnaque</span><span>Offre gonflée</span><span>Prix plein</span><span>Belle offre</span><span>Très belle offre</span></div>'
+             '<div class="multiples">%s</div>%s<details class="method"><summary>Historique et détail des votes</summary>%s<ul class="mm-votes">%s</ul><p>Pondérations appliquées · %s.</p>%s</details></div>') % (
+         L.esc(mm.get('ico') or ''), L.esc(mm.get('verdict') or ''), L.fr(s, 0), format(max(0, min(100, s)), '.1f'), mult, badge_html,
+@@ -804,6 +1188,60 @@
+         juges, L.esc(poids or 'n.d.'), abst)
+ 
+ 
++def reglette_prix(b, L, va):
++    """V27.7.2 · réglette à 4 bandes (grille figée : taux exigé, −5, −10) avec le cours du jour. Lecture des fonctions du moteur."""
++    E, R, D, G = L.E, L.R, L.D, L.G
++    if b != 'A' or not va:
++        return ''
++    ctx, scs, cours, tx, PA = R.get('ctx'), G(D, 'valo.scenarios'), L.vv(G(D, 'meta.cours')), R.get('tx'), prix_publie(b, L)
++    if not (L.num(cours) and L.num(tx) and PA):
++        return ''
++    prix = {}
++    for d in (5, 10):
++        try:
++            pc = E.prix_pour((tx - d) / 100.0, lambda P: E.flux(P, scs['central'], ctx)[0], cours * 20)
++            pp = E.prix_pour((tx - d) / 100.0, lambda P: E.flux_pond(P, scs, ctx), cours * 20)
++            vals = [v for v in (pc, pp) if L.num(v) and v > 0]
++            prix[d] = min(vals) if vals else None
++        except (KeyError, TypeError, ValueError, ZeroDivisionError):
++            prix[d] = None
++    p5, p10 = prix.get(5), prix.get(10)
++    if not (L.num(p5) and L.num(p10) and p10 > p5 > PA):
++        return ''
++    lo = min(PA * .7, cours * .85)
++    hi = max(p10 * 1.18, cours * 1.12)
++    pos = lambda p: (min(hi, max(lo, p)) - lo) / (hi - lo) * 100
++    bandes = [('vert', lo, PA), ('jaune', PA, p5), ('orange', p5, p10), ('rouge', p10, hi)]
++    seg = ''.join('<i class="rp-%s" style="left:%.1f%%;width:%.1f%%"></i>' % (c, pos(a), pos(z) - pos(a)) for c, a, z in bandes)
++    ticks = ''.join('<span style="left:%.1f%%">%s</span>' % (pos(p), L.prix(p)) for p in (PA, p5, p10))
++    ret = R.get('retenu')
++    niv = niveau_rendement(ret, tx)
++    return ('<div class="rp"><h3>Réglette des prix</h3><div class="rp-barre">%s<b class="rp-curseur" style="left:%.1f%%"></b></div>'
++            '<div class="rp-ticks">%s</div><p class="rp-legende"><span class="rp-vert">● ≥ %s %%</span><span class="rp-jaune">● %s %%</span>'
++            '<span class="rp-orange">● %s %%</span><span class="rp-rouge">● &lt; %s %%</span></p>'
++            '<p class="rp-jour %s">▲ Si j’achète aujourd’hui à %s → <b>%s %%/an</b></p></div>') % (
++        seg, pos(cours), ticks, L.fr(tx, 0), L.fr(tx - 5, 0), L.fr(tx - 10, 0), L.fr(tx - 10, 0),
++        ETATS.get(niv, ETATS['gris'])[0], L.montant(cours), L.fr(ret, 1) if L.num(ret) else 'n.d.')
++
++
++def pile_face(L):
++    cp = L.R.get('conviction_pilote') or {}
++    risque = cp.get('risque') or []
++    if not risque or not isinstance(risque[0].get('gains'), list) or len(risque[0]['gains']) != 3:
++        return ''
++    gains = risque[0]['gains']
++    if not all(L.num(g) for g in gains):
++        return ''
++    m = max(abs(g) for g in gains) or 1
++    rows = ''
++    for (nom, coul), g in zip((('Baissier', 'rouge'), ('Central', 'vert'), ('Haussier', 'fluo')), gains):
++        c = 'rouge' if g < 0 else coul
++        rows += ('<div class="pf-ligne"><span>%s</span><div class="pf-axe"><i class="pf-%s %s" style="width:%.1f%%"></i></div>'
++                 '<b class="pf-%s">%s %%</b></div>') % (nom, c, 'neg' if g < 0 else 'pos', 50 * abs(g) / m, c, L.fr(g, 0, True))
++    return ('<div class="pf"><h3>Pile ou face, au cours du jour</h3>%s<p class="note">Ce que deviennent 100 € investis aujourd’hui '
++            'après quatre ans, dividendes compris (capital préservé du moteur).</p></div>') % rows
++
++
+ def bloc_prix(b, L, va):
+     R, D, G = L.R, L.D, L.G
+     cours = L.vv(G(D, 'meta.cours'))
+@@ -846,7 +1284,7 @@
+         exige = '<p>À %s, le pari demande une croissance du chiffre d’affaires de <b>%s/an</b> sur cinq ans, avec une marge nette mature de %s et un PER mature de %s×.</p>' % (
+             L.montant(cours), L.pct(P.get('g_exige'), 1, True), L.pct(P.get('marge'), 1), L.fr(P.get('per'), 0))
+         body = ('<tr class="central"><td>Central (5 ans)</td><td>%s</td><td>%s</td></tr>'
+-                '<tr><td>Casse (estimation E)</td><td>%s</td><td>capital préservé %s/100</td></tr>'
++                '<tr><td>Casse (estimation E)</td><td>%s</td><td>capital préservé %s %%</td></tr>'
+                 '<tr class="retenu"><td>Rendement retenu</td><td></td><td>%s</td></tr>') % (
+             L.montant(P.get('v_fut')), L.pct(P.get('rdt_cours'), 1), L.montant(P.get('casse')), L.fr(P.get('cap'), 0), L.pct(ret, 1))
+         table = '<div class="table-wrap scen"><table><thead><tr><th>Scénario du pari</th><th>Valeur par action</th><th>Rendement net / an</th></tr></thead><tbody>%s</tbody></table></div>' % body
+@@ -881,18 +1319,21 @@
+     np_box = '' if pa or b not in ('A', 'pari', 'actifs') else '<p class="np-box"><b>Prix non publiable.</b> %s</p>' % L.esc(motif_non_publiable(b, L))
+     cap = ''
+     if L.num(R.get('cap_cours')):
+-        cap = '<p class="cap-line">Capital préservé : <b>%s/100</b> au cours%s.</p>' % (
+-            L.fr(R['cap_cours'], 0), (' · <b>%s/100</b> au prix maximum' % L.fr(R.get('cap_PA'), 0)) if pa and L.num(R.get('cap_PA')) else '')
++        cap = '<p class="cap-line">Capital préservé : <b>%s %%</b> au cours%s.</p>' % (
++            L.fr(R['cap_cours'], 0), (' · <b>%s %%</b> au prix maximum' % L.fr(R.get('cap_PA'), 0)) if pa and L.num(R.get('cap_PA')) else '')
+     if b == 'A':
+         donnees = L.E.donnees_ajustement_prix(L.D, L.R)
+         if donnees:
+             L.sim = donnees
+             L.sim_html = L.E.ajustement_prix_html(donnees)
+     sim = ''
+-    return ('<article class="card scen-card" id="prix"><div class="price-head"><h2>Prix &amp; scénarios</h2><small>%s</small></div>'
+-            '<div class="pricegrid"><div>%s%s</div><div class="market"><h3>Ce que le cours exige</h3>%s</div></div>%s%s%s%s%s</article>') % (
++    niv = niveau_rendement(ret, tx)
++    txt = {'vert': 'prix intéressant', 'jaune': 'presque au prix', 'orange': 'trop cher', 'rouge': 'beaucoup trop cher', 'gris': 'prix non jugé'}[niv]
++    return (ouvrir_section('card scen-card', 'prix', 'Prix &amp; scénarios', niv, txt) +
++            '<p class="price-sub">%s</p><div class="pricegrid"><div>%s%s</div><div class="market"><h3>Ce que le cours exige</h3>%s%s%s</div></div>%s%s%s%s%s</article>') % (
+         'sortie à quatre ans' if b == 'A' else 'sortie à cinq ans' if b in ('pari', 'actifs') else '',
+-        jauge_mm(L), bloc_rachat(L), exige or '<p class="na">Lecture indisponible.</p>', table, methode, np_box, cap, sim)
++        jauge_mm(L), bloc_rachat(L), exige or '<p class="na">Lecture indisponible.</p>', reglette_prix(b, L, va), pile_face(L),
++        table, methode, np_box, cap, sim)
+ 
+ 
+ def deux_kpi(L):
+@@ -942,7 +1383,10 @@
+         arb = ' · '.join(str(x[1] if isinstance(x, (list, tuple)) and len(x) > 1 else x) for x in part['alertes'][:2])
+     dec, cond, date = statut_watchlist(L)
+     inval = G(D, 'lecture.invalidation')
+-    return ('<article class="card decision" id="decision"><h2>Décision &amp; portefeuille</h2>'
++    act = str(a.get('act') or '')
++    nd = ('vert' if act.startswith(('ACHETER', 'RENFORCER', 'ACHAT')) else 'jaune' if act.startswith(('ATTENDRE', 'GARDER'))
++          else 'rouge' if act.startswith(('NE PAS', 'VENDRE', 'SORTIR')) else 'orange' if act else 'gris')
++    return (ouvrir_section('card decision', 'decision', 'Décision &amp; portefeuille', nd, act.lower() or 'n.d.') + ''
+             '<div class="position"><span class="act">%s</span><br>%s%s</div>'
+             '<dl>%s</dl><h3>Deux indicateurs à suivre</h3>%s%s<h3>Arbitrage</h3><p class="arb">%s</p>'
+             '<h3>Watchlist</h3><p class="case"><b>%s</b>%s</p></article>') % (
+@@ -960,7 +1404,11 @@
+         v = lec.get(k)
+         items = [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+         return ''.join('<li>%s</li>' % L.esc(x) for x in dict.fromkeys(items)) or '<li class="na">À documenter.</li>'
+-    return ('<article class="card wide"><h2>Points forts · points faibles</h2><div class="points"><div><h3>Points forts</h3><ul class="plus">%s</ul></div>'
++    nf = len([x for x in (lec.get('forces') or []) if isinstance(x, str) and x.strip()])
++    nb = len([x for x in (lec.get('faiblesses') or []) if isinstance(x, str) and x.strip()])
++    niv = 'gris' if not (nf or nb) else 'vert' if nf > nb else 'jaune' if nf == nb else 'orange'
++    return (ouvrir_section('card wide', '', 'Points forts · points faibles', niv, '%s forces · %s faiblesses' % (nf, nb)) +
++            '<div class="points"><div><h3>Points forts</h3><ul class="plus">%s</ul></div>'
+             '<div><h3>Points faibles</h3><ul class="moins">%s</ul></div></div></article>') % (col('forces'), col('faiblesses'))
+ 
+ 
+@@ -987,7 +1435,10 @@
+     p2 = ' '.join(x for x in (phrase(raison or a.get('pourquoi')), phrase(a.get('ordre')),
+                               phrase('Condition de sortie : ' + (G(D, 'lecture.invalidation') or 'à documenter'))) if x)
+     dec, cond, date = statut_watchlist(L)
+-    return ('<article class="card conclusion wide" id="conclusion"><h2>Conclusion</h2><p>%s</p><p>%s</p><p>%s</p>'
++    act = str(a.get('act') or '')
++    nd = ('vert' if act.startswith(('ACHETER', 'RENFORCER', 'ACHAT')) else 'jaune' if act.startswith(('ATTENDRE', 'GARDER'))
++          else 'rouge' if act.startswith(('NE PAS', 'VENDRE', 'SORTIR')) else 'orange' if act else 'gris')
++    return (ouvrir_section('card conclusion wide', 'conclusion', 'Conclusion', nd, act.lower() or 'n.d.') + '<p>%s</p><p>%s</p><p>%s</p>'
+             '<div class="wl">Décision de watchlist · %s<small>%s%s</small></div></article>') % (
+         L.esc(p1.strip()), L.esc(chiffres), L.esc(p2.strip()), L.esc(dec), L.esc(cond or ''), (' · réexamen le ' + L.esc(date)) if date else '')
+ 
+@@ -1020,6 +1471,26 @@
+ })();"""
+ 
+ 
++def nettoyer_nombres(html):
++    """V27.7.2 : hors balises et hors ligne TRI, « 21,0 % » devient « 21 % » et « 68/100 » devient « 68 % »."""
++    def texte(t):
++        t = re.sub(r'(?<=\d),0+(?![\d])', '', t)
++        return re.sub(r'(?<=\d) ?/ ?100(?![\d])', ' %', t)
++    morceaux = re.split(r'(<[^>]*>)', html)
++    dans_script = False
++    for i, m in enumerate(morceaux):
++        if m.startswith('<'):
++            low = m.lower()
++            if low.startswith(('<script', '<style', '<textarea')):
++                dans_script = True
++            elif low.startswith(('</script', '</style', '</textarea')):
++                dans_script = False
++            continue
++        if not dans_script:
++            morceaux[i] = texte(m)
++    return ''.join(morceaux)
++
++
+ def rendre(D, R, E, src_dir=None):
+     L = Lecteur(E, D, R)
+     L.sim = None
+@@ -1038,14 +1509,16 @@
+                                                              ('prix', 'Prix'), ('decision', 'Décision'), ('conclusion', 'Conclusion'), ('ligne-tri', 'Ligne TRI')))
+     corps = (bandeau(b, L, image, origine, theme) + tuiles(b, L) + '<nav class="nav">%s</nav>' % nav +
+              '<div class="columns">%s%s</div>' % (q_html, bloc_croissance(b, L)) +
+-             '<div class="columns quant-band">%s%s</div>' % (bloc_quanti(b, L, lynch_labels + noms_bandeau), bloc_bpa_cash(L)) +
+-             '<div class="evidence" id="perle">%s%s</div>' % (bloc_perle(b, L, va), bloc_confirment(b, L)) +
++             '<div class="full-band">%s</div>' % bloc_quanti(b, L, lynch_labels + noms_bandeau) +
++             '<div class="evidence" id="perle">%s%s</div>' % (bloc_bpa_cash(L), bloc_perle(b, L, va)) +
++             '<div class="full-band">%s</div>' % bloc_confirment(b, L) +
+              '<div class="lower">%s%s</div>' % (prix_html, bloc_decision(b, L)) +
+              (('<section class="card wide sim-card" id="ajuster">%s</section>' % L.sim_html) if L.sim else '') +
+-             '<div class="evidence">%s%s%s</div>' % (bloc_points(L), bloc_conclusion(b, L), bloc_tri(L)) + bloc_sources(L))
++             '<div class="evidence">%s%s@@TRI@@</div>' % (bloc_points(L), bloc_conclusion(b, L)) + bloc_sources(L))
++    corps = nettoyer_nombres(corps).replace('@@TRI@@', bloc_tri(L))
+     here = Path(__file__).with_name
+     css = here('atlas_fonts.css').read_text(encoding='utf-8') if here('atlas_fonts.css').is_file() else ''
+-    css += here('atlas.css').read_text(encoding='utf-8') + E.CSS_AJUSTEMENT_PRIX + CSS_V277
++    css += here('atlas.css').read_text(encoding='utf-8') + E.CSS_AJUSTEMENT_PRIX + CSS_V277 + CSS_V2772
+     source = json.dumps(E._fini(D.get('_source') or {}), ensure_ascii=False, allow_nan=False).replace('</', '<\\/')
+     scripts = '<script type="application/json" id="nico-source" data-version="%s">%s</script>' % (E.VERSION, source)
+     if L.sim:
+--- /home/claude/moteur_base/nico.py	2026-11-29 22:04:27.326795662 +0100
++++ nico.py	2026-11-29 22:10:05.032894960 +0100
+@@ -29,7 +29,7 @@
+ REGLAGES_FORMAT = 'reglages-1'          # V26.7 : clé des réglettes indépendante du numéro de version
+ REGLAGES_ANCIENS = ('V26.6', 'V26.5.1', 'V26.5')  # clés des versions précédentes, relues si la nouvelle est vide
+ POIDS_DEF = {'baissier': .25, 'central': .50, 'haussier': .25}
+-VERSION = "V27.7.1"
++VERSION = "V27.7.2"
+ VERSION_DATE = "29/11/2026"
+ DEVISES_SANS_DECIMALES = frozenset('BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split())
+ # Journal des versions archive dans NICO_Historique_Versions.md (hors Projet, sur le PC de Nico).

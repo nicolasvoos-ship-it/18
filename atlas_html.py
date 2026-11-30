@@ -5,6 +5,7 @@ active du moteur (Voie A, pari, Actifs, exclusion, assurance or). Les seuls calc
 lectures des fonctions du moteur (TRI par scénario avec `flux`/`tri`, méthode qui fixe le prix avec
 `prix_pour`) ou des rapports d'affichage (cours / ANR, rendement du dividende) étiquetés comme tels.
 """
+from machine_cash import rendu as rendu_machine
 from html import escape
 import json
 import math
@@ -457,6 +458,8 @@ def bandeau(b, L, image_css, origine, theme):
     lib, sous = libelle_prix(b, L)
     pa = prix_publie(b, L)
     if pa:
+        if L.G(R, 'trajectoire.erosion') or L.G(R, 'machine_cash.bloque'):
+            sous = 'plafond théorique · achat long terme suspendu'
         if prix_indicatif(b, L):
             sous = 'indicatif : ancrage terminal non validé, achat bloqué'
         prix_row = '<div class="row"><span>%s<span class="sub">%s</span></span><strong>%s</strong></div>' % (lib, L.esc(sous), L.prix(pa))
@@ -800,6 +803,41 @@ def niveau_qualite(Q):
     return 'rouge', 'entreprise risquée'
 
 
+def trajectoire_html(L):
+    tr = L.R.get('trajectoire')
+    if not tr:
+        return ''
+    baisses = tr['baisses']
+    icon = '🔴' if tr['erosion'] else '🟡' if baisses else '⚪'
+    mesures = tr['mesures']
+    annees = tr['annees']
+    periode = ' · %s–%s' % (annees[0], annees[-1]) if annees and mesures else ''
+    items = []
+    for nom, m in mesures.items():
+        valeurs = ' → '.join(L.fr(v, 2) for v in m['valeurs'])
+        items.append('<li><b>%s</b> %s · %s %s</li>' % (L.esc(nom), valeurs, L.fr(m['delta'], 1, True), m['unite']))
+    motif = ('Achat et renfort long terme suspendus. Rechercher une stabilisation dans les comptes publiés.'
+             if tr['erosion'] else 'Trois exercices consécutifs. Les variations portent sur toute la période.')
+    return ('<p class="intro"><b>%s %s</b>%s</p><details class="method"><summary>%d indicateurs disponibles sur 4</summary>'
+            '<ul>%s</ul><p>%s</p></details>') % (icon, L.esc(tr['lab']), periode, len(mesures), ''.join(items), motif)
+
+
+def cycle_html(L):
+    c = L.R.get('cycle_observe')
+    if not c:
+        return ''
+    detail = ''
+    if c.get('observations'):
+        lignes = []
+        for o in c['observations']:
+            d, m = (L.E._nb(L.vv(o[k])) for k in ('demande_yoy_pct', 'marge_op_yoy_pts'))
+            lignes.append('<li>%s · demande %s · marge opérationnelle %s pts · %s (%s)</li>' % (
+                L.esc(o['fin']), L.pct(d, 1, True), L.fr(m, 1, True), L.esc(o['source']), L.esc(o['publication'])))
+        detail = ('<details class="method"><summary>%s · variation sur un an</summary><ul>%s</ul></details>'
+                  % (L.esc(c['indicateur']), ''.join(lignes)))
+    return '<h3>Cycle de l’activité</h3><p><b>%s</b>. %s</p>%s' % (L.esc(c['lab']), L.esc(c['texte']), detail)
+
+
 def bloc_qualite(b, L, noms_bandeau):
     R, G = L.R, L.G
     q = R.get('q') or {}
@@ -820,7 +858,7 @@ def bloc_qualite(b, L, noms_bandeau):
     niv, txt = niveau_qualite(q.get('Q'))
     return ouvrir_section('card quality', 'qualite', 'Qualité', niv, txt) + ('<p class="intro">%s</p>'
             '<p class="kpi-tag">En plus, pour une société « %s »%s</p><div class="ratio-list">%s</div>%s</article>') % (
-                intro, L.esc(cat.lower()), ' · branche pari' if b == 'pari' else ' · branche Actifs' if b == 'actifs' else '', html, vig)
+                intro, L.esc(cat.lower()), ' · branche pari' if b == 'pari' else ' · branche Actifs' if b == 'actifs' else '', html, trajectoire_html(L) + vig)
 
 
 def bloc_croissance(b, L):
@@ -1329,6 +1367,15 @@ def bloc_decision(b, L):
     arb = G(R, 'arbitrage_place.consigne') or ''
     if not arb and part.get('alertes'):
         arb = ' · '.join(str(x[1] if isinstance(x, (list, tuple)) and len(x) > 1 else x) for x in part['alertes'][:2])
+    if R.get('priorite_qualite'):
+        lignes.append(('Priorité qualité', 'Croissance par action et réinvestissement étayés. Le central à multiple constant rapporte %s par an.' % L.pct(R.get('tri_mult_constant'), 1)))
+    if R.get('repli_iwda'):
+        marche = R['repli_iwda']
+        texte = 'Repli de %s depuis le plus haut de clôture sur 52 semaines · %s · %s' % (
+            L.pct(marche['repli_pct'], 1), L.esc(marche['date']), L.esc(marche['source']))
+        if marche['en_repli'] and R.get('priorite_qualite'):
+            texte += '. Opportunité de qualité à examiner pendant le repli du marché.'
+        lignes.append(('Marché · IWDA en euros', texte))
     dec, cond, date = statut_watchlist(L)
     inval = G(D, 'lecture.invalidation')
     act = str(a.get('act') or '')
@@ -1336,11 +1383,11 @@ def bloc_decision(b, L):
           else 'rouge' if act.startswith(('NE PAS', 'VENDRE', 'SORTIR')) else 'orange' if act else 'gris')
     return ouvrir_section('card decision', 'decision', 'Décision &amp; portefeuille', nd, act.lower() or 'n.d.') + (
             '<div class="position"><span class="act">%s</span><br>%s%s</div>'
-            '<dl>%s</dl><h3>Deux indicateurs à suivre</h3>%s%s<h3>Arbitrage</h3><p class="arb">%s</p>'
+            '<dl>%s</dl>%s<h3>Deux indicateurs à suivre</h3>%s%s<h3>Arbitrage</h3><p class="arb">%s</p>'
             '<h3>Watchlist</h3><p class="case"><b>%s</b>%s</p></article>') % (
         L.esc(a.get('act') or 'n.d.'), L.esc(a.get('pourquoi') or ''), ('<br>' + L.esc(a['ordre'])) if a.get('ordre') and a.get('ordre') != a.get('pourquoi') else '',
         ''.join('<dt>%s</dt><dd>%s</dd>' % (k, v) for k, v in lignes),
-        deux_kpi(L), ('<p class="risk"><b>Ce qui me fera couper</b> %s</p>' % L.esc(inval)) if inval else '',
+        cycle_html(L), deux_kpi(L), ('<p class="risk"><b>Ce qui me fera couper</b> %s</p>' % L.esc(inval)) if inval else '',
         L.esc(arb or (part.get('justif') or 'Registre du portefeuille absent : places et arbitrage à vérifier.')),
         L.esc(dec), (' · %s%s' % (L.esc(cond), (' · réexamen le ' + L.esc(date)) if date else '')) if cond else (' · réexamen le ' + L.esc(date) if date else ''))
 
@@ -1454,10 +1501,10 @@ def rendre(D, R, E, src_dir=None):
     noms_bandeau = alias_chiffres_cles(R)
     q_html = bloc_qualite(b, L, noms_bandeau)
     prix_html = bloc_prix(b, L, va)  # prépare aussi le simulateur
-    nav = ''.join('<a href="#%s">%s</a>' % (k, t) for k, t in (('qualite', 'Qualité'), ('croissance', 'Croissance'), ('chiffres-cles', '5 chiffres clés'), ('perle', 'Carte perle'),
+    nav = ''.join('<a href="#%s">%s</a>' % (k, t) for k, t in (('machine-cash', 'Machine à cash'), ('risques-prioritaires', 'Risques'), ('qualite', 'Qualité'), ('croissance', 'Croissance'), ('chiffres-cles', '5 chiffres clés'), ('perle', 'Carte perle'),
                                                              ('prix', 'Prix'), ('decision', 'Décision'), ('conclusion', 'Conclusion'), ('ligne-tri', 'Ligne TRI')))
     corps = (bandeau(b, L, image, origine, theme) + tuiles(b, L) + '<nav class="nav">%s</nav>' % nav +
-             '<div class="columns">%s%s</div>' % (q_html, bloc_croissance(b, L)) +
+             rendu_machine(D, R) + '<div class="columns">%s%s</div>' % (q_html, bloc_croissance(b, L)) +
              '<div class="full-band">%s</div>' % bloc_quanti(L) +
              '<div class="evidence">%s%s</div>' % (bloc_bpa_cash(L), bloc_perle(b, L, va)) +
              '<div class="full-band">%s</div>' % bloc_confirment(L) +

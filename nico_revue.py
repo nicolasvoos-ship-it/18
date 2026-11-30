@@ -115,6 +115,8 @@ def seuil(nico, calc):
             return 'Signal tactique', declencheur if positif(declencheur) else None, True
         limite = nico.G(calc, 'voie_b.plafond')
         return 'Plafond tactique', limite if positif(limite) else None, False
+    if nico.G(calc, 'trajectoire.erosion'):
+        return '', None, False
     prix = calc.get('PA')
     actions = ('ACHETER', 'ACHETER (POCHE PARI)', 'ATTENDRE LE PRIX', 'RENFORCER',
                'RENFORCER (POCHE PARI)', 'GARDER — TAILLE ATTEINTE', 'GARDER, NE PAS RENFORCER')
@@ -635,6 +637,9 @@ def analyser_ligne(nico, entree, date, racine, pf, proximite, precedents, donnee
                         ('performance', comparer_performance(entree, date)), ('cash_action', calc.get('cash_action'))):
         if valeur:
             ligne[cle] = valeur
+    ligne['priorite_qualite'] = bool(exportable and marche and pub and publication_integree and not probablement_couverte
+                                    and date_eval == date and calc.get('priorite_qualite')
+                                    and (date - jour(marche['date'], 'cours')).days <= 7)
     if revision:
         ligne['revision_publication'] = revision
     return ligne, (candidat, calc) if exportable else None
@@ -678,12 +683,14 @@ def analyser_lot(nico, lot, racine, pf, sortie, donnees=None, prix_importes=None
             lignes.append(ligne)
         except (ValueError, OSError, KeyError, TypeError, ArithmeticError) as exc:
             erreurs.append(dict(ligne=i, reference=entree.get('reference') if isinstance(entree, dict) else None, motif=str(exc)))
+    marche_iwda = nico.repli_iwda(lot.get('iwda'), date)
     def ordre(x):
         seuil_x = x['seuil']
-        return (PRIORITE.index(x['priorite']), not x['reference']['detenue'], not seuil_x['atteint'],
+        return (PRIORITE.index(x['priorite']), not x['reference']['detenue'],
+                not x['priorite_qualite'], not seuil_x['atteint'],
                 abs(seuil_x['ecart_pct']) if seuil_x['ecart_pct'] is not None else math.inf, x['ticker'])
     lignes.sort(key=ordre)
-    return dict(version=nico.VERSION, date=date.isoformat(), proximite_pct=proximite, contexte=lot.get('contexte'),
+    return dict(version=nico.VERSION, date=date.isoformat(), proximite_pct=proximite, contexte=lot.get('contexte'), repli_iwda=marche_iwda,
                 dossiers=lignes, erreurs=erreurs, nombre_entrees=len(entrees), benchmark_portefeuille=benchmark)
 
 
@@ -777,6 +784,8 @@ def rendu_html(nico, bilan):
         if s['ecart_pct'] is not None:
             distance = '<small>' + e(nico.fr(s['ecart_pct'], 1, True)) + ' %</small>'
         mot = ' · '.join(x['motifs'])
+        if x.get('priorite_qualite'):
+            mot = 'Priorité qualité · ' + mot
         cellules = (
             f'<a href="#{identifiant}"><strong>{e(x["ticker"])}</strong></a><small>{propre(x["societe"])}</small>',
             f'{tag(x["priorite"])}<small>{e(mot)}</small>',
@@ -857,6 +866,14 @@ def rendu_html(nico, bilan):
     if erreurs:
         erreurs = '<h2>Entrées à corriger</h2><ul>' + erreurs + '</ul>'
     contexte = '<p>' + propre(bilan['contexte']) + '</p>' if bilan['contexte'] else ''
+    iwda = bilan.get('repli_iwda')
+    if iwda:
+        contexte += '<p>IWDA en EUR · repli de %s %% sur le sommet de clôture à 52 semaines · %s · %s.</p>' % (
+            nico.fr(iwda['repli_pct'], 1), e(iwda['date']), e(iwda['source']))
+        if iwda['en_repli']:
+            noms = [e(x['ticker']) for x in bilan['dossiers'] if x.get('priorite_qualite')]
+            contexte += '<p><b>Qualité à prix admissible pendant le repli</b> · %s.</p>' % (
+                ', '.join(noms) or 'aucun candidat confirmé dans ce lot')
     b = bilan.get('benchmark_portefeuille')
     observations_regles = [(x.get('courant') or x['reference']).get('regles') or {} for x in bilan['dossiers']]
     for cle, titre in [('protection_change_porte_prix', 'Plafond baissier modifiant la porte prix'), ('budget_perte_reduit_taille', 'Budget de perte limitant la taille')]:

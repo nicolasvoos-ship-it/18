@@ -38,10 +38,15 @@ def extrait(document, pattern):
 
 
 def vue_number(x):
-    return ('%.1f' % x).replace('.', ',')
+    # V27.7.2 : l'Atlas n'affiche jamais de « ,0 » inutile
+    t = ('%.1f' % x).replace('.', ',')
+    return t[:-2] if t.endswith(',0') else t
 
 
 def retrait_nouvelles_lectures(calc):
+    calc.pop('machine_cash', None)
+    calc.pop('trajectoire', None)
+    calc.pop('cycle_observe', None)
     calc.pop('rachat', None)
     calc.pop('chiffres_cles', None)
     if calc.get('baissier'):
@@ -147,7 +152,8 @@ def comparer(src, nom, pf=None):
         assert extrait(page, r'<body .*?data-theme="([^"]+)"') == les_themes[nom]
         assert 'data-visuel="secteur"' in page and 'data:image/webp;base64,' in page
     if nom == 'Nemetschek':
-        assert 'Dette nette / fonds propres' in page and '40,0 %' in page
+        # V27.7.2 : tableau « Dernier exercice clos » retiré à la demande de Nico ; les 5 chiffres clés restent
+        assert 'Dette nette / fonds propres' not in page and 'cc-barre' in page
     if nom == 'Ponderation':
         assert 'Flux pondérés 40/40/20' in page
         assert 'précompte 17,5 %' in page and 'retenue étrangère 15 %' in page
