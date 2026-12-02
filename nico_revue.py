@@ -135,7 +135,7 @@ def instantane(nico, d, r):
     route = ('Hors périmètre' if r.get('exclusion') else 'Assurance or' if r.get('assurance_or')
              else 'Actifs' if actif else 'Poche pari' if pari else 'Voie B' if nico.G(r, 'pf.tactique_ligne')
              else 'Voie A')
-    return dict(version_moteur=nico.VERSION, version_valorisation=nico.VERSION_VALORISATION,
+    return dict(version_moteur=nico.VERSION, version_valorisation=r.get('version_valorisation', nico.VERSION_VALORISATION),
                 arbitrage=r.get('arbitrage_place'), regles=r.get('audit_regles'), action=nico.G(r, 'action.act') or 'À valider', statut=p[4], detenue=bool(r.get('detenue')),
                 prix=r.get('PA') if positif(r.get('PA')) else None,
                 rendement=r.get('retenu') if nombre(r.get('retenu')) else None, route=route, tri=texte,

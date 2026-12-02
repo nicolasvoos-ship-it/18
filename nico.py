@@ -29,9 +29,11 @@ RACHAT_FP_MIN = 0.35
 REGLAGES_FORMAT = 'reglages-1'          # V26.7 : clé des réglettes indépendante du numéro de version
 REGLAGES_ANCIENS = ('V26.6', 'V26.5.1', 'V26.5')  # clés des versions précédentes, relues si la nouvelle est vide
 POIDS_DEF = {'baissier': .25, 'central': .50, 'haussier': .25}
-VERSION = "V27.9"
+VERSION = "V27.11.1"
 from machine_cash import calculer_machine, rendu as rendu_machine
-VERSION_DATE = "30/11/2026"
+from prix_vente import evaluer_prix_vente
+from catalyseurs import projeter_catalyseurs
+VERSION_DATE = "02/12/2026"
 DEVISES_SANS_DECIMALES = frozenset('BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split())
 # Journal des versions archive dans NICO_Historique_Versions.md (hors Projet, sur le PC de Nico).
 # V27.6 : rendu Atlas PC par défaut (atlas_html.py, atlas.css, atlas_fonts.css) pour toutes les branches ; ancien rendu via --carnet.
@@ -68,6 +70,7 @@ DEVISES_SANS_DECIMALES = frozenset('BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX 
 # V25.0 : page 1 « récit » (titre-verdict, 4 questions, règle des prix, pile/face, plan en 3 étapes), texte centré et plus grand ; lecture.marche_pense / ne_voit_pas / titre.
 # V24.1 : registre du portefeuille (NICO_Portefeuille.json) lu automatiquement ; code couleur benefice mauve / FCF turquoise.
 VERSION_VALORISATION = "V27.3"  # version des calculs financiers : inchangee tant que prix, taux et tailles sont identiques
+VERSION_VALORISATION_CATALYSEURS = "V27.11.1"
 CAP_MIN, CAP_SOLIDE, CAP_FORT, CAP_B, CASH_B = 60.0, 70.0, 85.0, 80.0, 20.0
 WARN, CHK = [], []
 
@@ -662,17 +665,33 @@ def fx_at(sc, x0, t):
     return f[min(max(int(math.ceil(t)), 1), 4) - 1]
 
 
-def tn_sc(sc, ctx):
+def _bpa_sans_fin_catalyseurs(sc, ctx):
+    financier = sc.get('financier_catalyseurs_par_titre')
+    if not ctx.get('financiers_projetes') or not financier or sc.get('produit_fin_an4_inclut_catalyseurs') is True:
+        return None
+    if not any(num(x) for x in (sc.get('tresorerie_an4'), sc.get('produit_fin_an4'), ctx.get('tn'), ctx.get('pf'))):
+        return None
+    return [bpa - fin for bpa, fin in zip(sc['bpa'], financier)]
+
+
+def tn_sc(sc, ctx, h=4.0):
     """V22.7.1 : tresorerie nette et produit financier net par action a l'horizon, pour ce scenario."""
     tn = sc.get('tresorerie_an4') if num(sc.get('tresorerie_an4')) else ctx.get('tn')
     pf = sc.get('produit_fin_an4') if num(sc.get('produit_fin_an4')) else ctx.get('pf')
-    return (tn if num(tn) else 0.0), (pf if num(pf) else 0.0)
+    pf = pf if num(pf) else 0.0
+    bpa_corrige = _bpa_sans_fin_catalyseurs(sc, ctx)
+    if bpa_corrige is not None:
+        # Mesurer les deux BPA à la même date, y compris si la sortie tombe après la clôture de l’an 4.
+        total = bpa_at(sc, ctx['base'], h, ctx['gt'], ctx.get('tk'))
+        sans_delta = bpa_at({'bpa': bpa_corrige}, ctx['base'], h, ctx.get('gt_exploitation', ctx['gt']), ctx.get('tk'))
+        pf += total - sans_delta
+    return (tn if num(tn) else 0.0), pf
 
 
 def val_term(sc, ctx, h=4.0, mult=None):
     """Valeur par action a l'horizon : exploitation x multiple + tresorerie nette (V22.7.1)."""
     m = sc['multiple'] if mult is None else mult
-    tn, pf = tn_sc(sc, ctx)
+    tn, pf = tn_sc(sc, ctx, h)
     expl = bpa_at(sc, ctx['base'], h, ctx['gt'], ctx.get('tk')) - pf
     return max(0.0, max(0.0, expl) * m + tn)
 
@@ -876,7 +895,7 @@ def normaliser_entrees(D):
                     notes.append('sc\u00e9nario %s.%s illisible \u2014 n.d.' % (nom, k)); sc[k] = None
         if sc.get('poids') is None and nom in POIDS_DEF:
             sc['poids'] = POIDS_DEF[nom]
-        for k in ('bpa', 'dps'):
+        for k in ('bpa', 'dps', 'bpa_hors_catalyseurs'):
             if isinstance(sc.get(k), list):
                 propre = []
                 for x in sc[k]:
@@ -1280,6 +1299,26 @@ def calculer(D, sans_valorisation=False):
     R = {'calc': False, 'socle_dividende': eval_socle_dividende(D), 'machine_cash': calculer_machine(D)}
     meta = D.get('meta') or {}
     valo = D.get('valo') or {}
+    if 'catalyseurs' in D:
+        metrique = _sans_accent(vv(valo.get('metrique')) or 'BPA').strip()
+        applicable = (not sans_valorisation and not actifs_declenche(D) and not pari_declenche(D)[0]
+                      and any(mot in metrique for mot in ('bpa', 'eps', 'benefice')) and 'fcf' not in metrique)
+        try:
+            lecture = projeter_catalyseurs(D['catalyseurs'], (_date_complete(meta.get('date_eval')), _date_complete),
+                                          valo.get('scenarios'), vv(valo.get('devise_par_action') or meta.get('devise')), applicable)
+        except ValueError as exc:
+            raise ValueError(f'Projection des catalyseurs à corriger : {exc}') from exc
+        R['catalyseurs'] = lecture
+        if 'scenarios' in lecture:
+            scs = valo['scenarios']
+            for nom, projection in lecture['scenarios'].items():
+                sc = scs[nom]
+                sc['bpa'] = projection['bpa']
+                sc['financier_catalyseurs_par_titre'] = projection.get('financier_catalyseurs_par_titre', [])
+                if 'dps' in projection:
+                    sc['dps'] = projection['dps']
+            _controler_catalyseurs(D, lecture, scs)
+            R['version_valorisation'] = VERSION_VALORISATION_CATALYSEURS
     cours = vv(meta.get('cours')); x0 = meta.get('fx_eur', 1.0) or 1.0
     rent = D.get('rentabilite') or {}
     R['rentab'] = completer_rentab(roic_badge(rent.get('roic'), vv(rent.get('wacc'))), rent)
@@ -1349,6 +1388,15 @@ def calculer(D, sans_valorisation=False):
            'fv': (valo.get('frais_vente_pct') or 0) / 100.0,
            'net_div': (1 - (valo.get('retenue_etrangere') or 0)) * (1 - (valo.get('precompte', 0.30) or 0)),
            'tn': vv(valo.get('tresorerie_nette_action')), 'pf': vv(valo.get('produit_financier_action'))}
+    if any(v.get('financier_catalyseurs_par_titre') for v in G(R, 'catalyseurs.scenarios', {}).values()):
+        ctx['financiers_projetes'] = True
+    bpa_exploitation = _bpa_sans_fin_catalyseurs(scs['central'], ctx)
+    if bpa_exploitation is not None:
+        avant, dernier = bpa_exploitation[-2:]
+        gt_expl = [x for x in (valo.get('croissance_terminale'),
+                              100 * ((dernier / base) ** .25 - 1) if num(base) and base > 0 and dernier > 0 else None,
+                              100 * (dernier / avant - 1) if avant > 0 else None) if num(x)]
+        ctx['gt_exploitation'] = min(gt_expl) if gt_expl else 0.0
     R['ctx'] = ctx
     tn0 = ctx['tn']
     tnm, capm = vv(G(D, 'plancher.tresorerie_nette_meur')), vv(G(D, 'meta.capitalisation_meur'))
@@ -1535,7 +1583,7 @@ def calculer(D, sans_valorisation=False):
         ctx_e.pop('x0', None)  # V22.5.1 : le prix limite en devise de cotation ne depend pas du change du jour
     empreinte = {'base': base, 'scenarios': scs, 'contexte': ctx_e, 'taux': R['tx'],
                  'ancrage': ancrage, 'tob': TOB, 'tax_pv': TAX_PV,
-                 'date_eval': meta.get('date_eval'), 'version': VERSION_VALORISATION}
+                 'date_eval': meta.get('date_eval'), 'version': R.get('version_valorisation', VERSION_VALORISATION)}
     R['empreinte_hypotheses'] = hashlib.sha256(json.dumps(empreinte, sort_keys=True,
         ensure_ascii=False).encode()).hexdigest()[:16]
 
@@ -4776,6 +4824,50 @@ def _annee(lbl):
     return int(m.group(1)) if m else None
 
 
+def _controler_catalyseurs(D, lecture, scenarios):
+    alertes = []
+    for p in (p for p in lecture['projets'] if 'scenarios' in p):
+        nom = p['nom']
+        non_evaluees = [k for k in ('consensus', 'guidance') if p['previsions'].get(k, {}).get('statut') in (None, 'INCONNU')]
+        if non_evaluees:
+            alertes.append(f'{nom} · intégration dans les prévisions à vérifier ({", ".join(non_evaluees)}).')
+        if any(v > 0.005 for v in p['scenarios']['baissier']['bpa_delta']) and not p.get('preuve_baissier'):
+            alertes.append(f'{nom} · bénéfice retenu dans le baissier : documenter ce qui est déjà sécurisé ou réalisé.')
+
+    reference, origine = _actions_v277(D)
+    if str(G(D, 'meta.type_cotation') or '').upper() == 'ADR' and num(reference):
+        ratio = G(D, 'meta.actions_par_adr')
+        reference = reference / ratio if num(ratio) and ratio > 0 else None
+    for nom, sc in lecture['scenarios'].items():
+        exercices = [str(i) for i, titres in enumerate(sc['titres_base_m'], 1)
+                     if num(reference) and max(titres / reference, reference / titres) >= 10]
+        if exercices:
+            alertes.append(f'{nom.capitalize()} · titres dilués à vérifier face à {origine} (années {", ".join(exercices)}, millions, split, ratio ADR).')
+        dps = scenarios[nom].get('dps')
+        if ('dps' not in sc and isinstance(dps, list) and
+                any(num(d) and d > 0 and avant != apres for d, avant, apres in zip(dps, sc['titres_base_m'], sc['titres_finaux_m']))):
+            alertes.append(f'{nom.capitalize()} · vérifier le dividende par titre après variation du nombre de titres.')
+
+    premier = _date_complete(G(D, 'valo.premier_exercice'))
+    consensus = G(D, 'croissance.sources.consensus_bpa')
+    if premier and isinstance(consensus, list):
+        comparable = lecture['scenarios']['central']
+        for ligne in consensus:
+            if not isinstance(ligne, list) or len(ligne) < 2:
+                continue
+            an, bpa = _annee(ligne[0]), _nb(ligne[1])
+            if an is None or not num(bpa):
+                continue
+            i = an - premier.year
+            if 0 <= i < 4 and comparable['bpa'][i] - comparable['base'][i] > .005 and comparable['base'][i] >= bpa - .005:
+                alertes.append(f'{an} · le BPA hors catalyseurs atteint ou dépasse le consensus avant ajout d’un effet positif. Vérifier le retrait des effets déjà inclus.')
+
+    if alertes:
+        lecture['alertes'] = alertes
+        for alerte in alertes:
+            warn('Catalyseurs · ' + alerte)
+
+
 def _cagr(a, b, n):
     if not (num(a) and num(b) and a > 0 and b > 0 and num(n) and n > 0):
         return None
@@ -5164,7 +5256,7 @@ def calc_duree(D, R):
         out.update(lab='DURÉE NON CALCULÉE', lvl='gris', lab_m='NON CALCULABLE', lvl_m='gris',
                    txt='Scénarios non chiffrés : aucune durée supposée calculable.')
         return
-    bpa = [_nb(x) for x in C['bpa'][:4]]
+    bpa = _bpa_sans_fin_catalyseurs(C, R['ctx']) or [_nb(x) for x in C['bpa'][:4]]
     # perimetre du multiple : BPA d'exploitation quand la tresorerie est comptee a part (V22.7.1)
     pf = _nb(C.get('produit_fin_an4'))
     if pf is None:
@@ -11734,6 +11826,9 @@ def traiter_dossier(D, src, pf_chemin=None):
     R['nico'] = ligne_nico(D, R)
     portes(D, R)
     calc_lectures_v277(D, R)
+    lecture_prix = evaluer_prix_vente(D.get('prix_vente'), vv(G(D, 'meta.date_eval')))
+    if lecture_prix:
+        R['prix_vente'] = lecture_prix
     return R
 
 

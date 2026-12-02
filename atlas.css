@@ -110,3 +110,11 @@ body[data-theme] .tri .btn { border-color: var(--theme-accent); }
   }
 }
 body[data-theme] .hero .sector .pill { background: #ffffff12; border-color: #ffffff45; }
+
+#prix-vente { margin: 20px 0; padding-top: 16px; border-top: 1px solid var(--line); }
+#prix-vente h4 { margin: 14px 0 5px; }
+#prix-vente .growth-note { margin: 8px 0; }
+#prix-vente .table-wrap th { text-align: left; }
+#catalyseurs-bpa { margin: 20px 0; padding-top: 16px; border-top: 1px solid var(--line); }
+#catalyseurs-bpa tbody th { text-align: left; }
+#catalyseurs-bpa tbody tr:last-child { font-weight: 700; }

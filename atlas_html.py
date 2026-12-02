@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from atlas_visuels import THEMES, theme_bandeau, visuel_bandeau
+from prix_vente import rendu_prix_vente
 
 LV = {1: 'lv1', 2: 'lv2', 3: 'lv3', 4: 'lv4', 5: 'lv5', 6: 'lv6'}
 LYNCH = {'TURNAROUND': 'Redressement', 'STALWART': 'Croissance établie', 'FAST_GROWER': 'Forte croissance',
@@ -861,6 +862,58 @@ def bloc_qualite(b, L, noms_bandeau):
                 intro, L.esc(cat.lower()), ' · branche pari' if b == 'pari' else ' · branche Actifs' if b == 'actifs' else '', html, trajectoire_html(L) + vig)
 
 
+def bloc_catalyseurs(L):
+    lecture = L.R.get('catalyseurs')
+    if not lecture:
+        return ''
+    scenarios = lecture.get('scenarios', {})
+    projets = lecture['projets']
+    sources_g = L.R.get('sources_g') or {}
+    annees = sources_g.get('annees', [])[sources_g.get('nh', 0):]
+    if len(annees) != 4:
+        annees = ['An %d' % i for i in range(1, 5)]
+    entete = ''.join('<th scope="col">%s</th>' % L.esc(an) for an in annees)
+
+    def ligne(titre, valeurs, signe=False):
+        return '<tr><th scope="row">%s</th>%s</tr>' % (
+            L.esc(titre), ''.join('<td>%s</td>' % (L.fr(v, 2, signe) if round(v, 2) else '0') for v in valeurs))
+
+    tableaux = []
+    for nom, sc in scenarios.items():
+        lignes = [ligne('BPA hors catalyseurs', sc['base'])]
+        lignes.extend(ligne(p['nom'], p['scenarios'][nom]['bpa_delta'], signe=True) for p in projets if 'scenarios' in p)
+        lignes.append(ligne('BPA du scénario', sc['bpa']))
+        hypothese = ''.join('<li>%s · %s</li>' % (L.esc(p['nom']), L.esc(p['scenarios'][nom]['hypothese']))
+                            for p in projets if 'scenarios' in p)
+        tableaux.append('<details class="method"%s><summary>%s · BPA an 4 %s → %s</summary>'
+                        '<ul>%s</ul><div class="table-wrap"><table><thead><tr><th scope="col">BPA en %s</th>%s</tr>'
+                        '</thead><tbody>%s</tbody></table></div></details>' % (
+                            ' open' if nom == 'central' else '', L.esc(nom.capitalize()), L.fr(sc['base'][-1], 2),
+                            L.fr(sc['bpa'][-1], 2), hypothese, L.esc(L.dev), entete, ''.join(lignes)))
+    pistes = []
+    for p in projets:
+        statut = 'Intégré au BPA' if 'scenarios' in p else 'À surveiller'
+        previsions = []
+        for k, v in p.get('previsions', {}).items():
+            retrait = v.get('retrait_bpa')
+            detail = (' · BPA retiré ' + ' / '.join(L.fr(x, 3) for x in retrait) if retrait else
+                      ' · base reconstruite' if v.get('base_reconstruite') else '')
+            previsions.append('<br><strong>%s</strong> · %s%s. %s' % (L.esc(k.capitalize()), L.esc(v['statut'].capitalize()),
+                                                                       L.esc(detail), L.esc(v['justification'])))
+        pistes.append('<li><strong>%s</strong> · %s. %s %s <small>(%s, %s)</small> '
+                      '<br><strong>Prochain point à vérifier</strong> · %s%s</li>' % (
+                          L.esc(p['nom']), statut, L.esc(p['mecanisme']), L.esc(p['preuve']), L.esc(p['source']),
+                          L.esc(p['date']), L.esc(p['a_surveiller']), ''.join(previsions)))
+    preuves = '<details class="method"><summary>Recherche et preuves</summary><p>%s</p>%s</details>' % (
+        L.esc(lecture['recherche']), '<ul>%s</ul>' % ''.join(pistes) if pistes else '')
+    indication = ('Les BPA projetés alimentent les prix des scénarios.' if scenarios else
+                  'Aucune contribution au BPA chiffrée dans ce dossier.')
+    alertes = ''.join('<li>%s</li>' % L.esc(alerte) for alerte in lecture.get('alertes', []))
+    controles = '<p><strong>Points à vérifier</strong></p><ul>%s</ul>' % alertes if alertes else ''
+    return '<section id="catalyseurs-bpa"><h3>Catalyseurs du BPA</h3><p>%s</p>%s%s%s</section>' % (
+        indication, controles, ''.join(tableaux), preuves)
+
+
 def bloc_croissance(b, L):
     R, D, G = L.R, L.D, L.G
     sg = R.get('sources_g') or {}
@@ -924,6 +977,7 @@ def bloc_croissance(b, L):
         corps = '<p class="na">Pas de trajectoire de croissance pour ce dossier.</p>'
     if (R.get('pastilles') or {}).get('abaissee') and niv in ('vert', 'jaune'):
         niv, txt = 'orange', txt + ' · guidance abaissée'
+    corps += bloc_catalyseurs(L) + rendu_prix_vente(R.get('prix_vente'))
     corps += bloc_resultats(L)
     titre = 'Croissance' if b != 'actifs' else 'Valeur de l’actif'
     return ouvrir_section('card', 'croissance', titre, niv, txt) + corps + '</article>'
@@ -1523,7 +1577,8 @@ def rendre(D, R, E, src_dir=None):
     scripts += '<script>%s</script>' % JS_COPIE
     nom = L.esc(meta.get('nom_court') or meta.get('societe') or 'Dossier')
     pied = ('<footer class="end"><div class="width"><span>NICO %s · rendu Atlas · calculs %s</span><span>%s · %s · évaluation du %s</span></div></footer>'
-            % (L.esc(E.VERSION), L.esc(E.VERSION_VALORISATION), L.esc(meta.get('ticker') or ''), L.esc(L.dev), L.esc(meta.get('date_eval') or 'n.d.')))
+            % (L.esc(E.VERSION), L.esc(R.get('version_valorisation', E.VERSION_VALORISATION)), L.esc(meta.get('ticker') or ''),
+               L.esc(L.dev), L.esc(meta.get('date_eval') or 'n.d.')))
     return ('<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>%s · NICO Atlas</title><style>%s</style></head><body data-branche="%s" data-theme="%s" style="%s"><main class="width">%s</main>%s%s</body></html>') % (
         nom, css, b, theme, palette, corps, pied, scripts)
